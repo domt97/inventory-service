@@ -1,6 +1,5 @@
 package com.dotran.oms.inventory.domain.model;
 
-import com.dotran.oms.core.exception.ValidationException;
 import com.dotran.oms.inventory.domain.enums.InventoryStatus;
 import com.dotran.oms.inventory.domain.enums.StockMovementType;
 import com.dotran.oms.inventory.domain.exception.InsufficientStockException;
@@ -315,39 +314,6 @@ class InventoryTest {
             inventory.adjust(StockMovementType.RECEIVE, 5L);
 
             assertEquals(15L, inventory.getQuantity());
-        }
-    }
-
-    @Nested
-    @DisplayName("validateMerchantAndStore()")
-    class ValidateMerchantAndStore {
-
-        @Test
-        @DisplayName("does not throw when merchant and store match")
-        void shouldNotThrowWhenValid() {
-            Inventory inventory = buildInventory(100L, 0L);
-
-            assertDoesNotThrow(() -> inventory.validateMerchantAndStore(merchantId, storeId));
-        }
-
-        @Test
-        @DisplayName("throws ValidationException when merchantId does not match")
-        void shouldThrowWhenMerchantMismatch() {
-            Inventory inventory = buildInventory(100L, 0L);
-            MerchantId otherMerchant = MerchantId.of(UUID.randomUUID());
-
-            assertThrows(ValidationException.class,
-                    () -> inventory.validateMerchantAndStore(otherMerchant, storeId));
-        }
-
-        @Test
-        @DisplayName("throws ValidationException when storeId does not match")
-        void shouldThrowWhenStoreMismatch() {
-            Inventory inventory = buildInventory(100L, 0L);
-            StoreId otherStore = StoreId.of(UUID.randomUUID());
-
-            assertThrows(ValidationException.class,
-                    () -> inventory.validateMerchantAndStore(merchantId, otherStore));
         }
     }
 

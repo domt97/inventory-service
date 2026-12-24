@@ -8,11 +8,17 @@ import org.springframework.data.repository.query.Param;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 public interface SpringDataInventoryRepository extends JpaRepository<InventoryEntity, UUID> {
 
     List<InventoryEntity> findAllByStoreProductId(UUID storeProductId);
+
+    Optional<InventoryEntity> findByIdAndMerchantIdAndStoreId(UUID id, UUID merchantId, UUID storeId);
+
+    List<InventoryEntity> findAllByMerchantIdAndStoreIdAndStoreProductIdOrderBySku(UUID merchantId, UUID storeId,
+                                                                                   UUID storeProductId);
 
     List<InventoryEntity> findAllByStoreIdAndSkuIn(UUID storeId, Collection<String> skus);
 

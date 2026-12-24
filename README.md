@@ -235,12 +235,14 @@ src/main/java/com/dotran/oms/inventory/
 └── infrastructure/                  # Technical implementations
     ├── rest/                        # REST API (@WebAdapter)
     │   ├── api/
-    │   │   ├── InventoryController.java
+    │   │   ├── StoreInventoryController.java     # a store's stock, for its members
+    │   │   ├── InventoryController.java          # storefront read, old adjust
     │   │   └── StockMovementController.java
     │   ├── internal/
     │   │   └── InventoryInternalController.java  # hidden from Swagger, internal only
     │   ├── dto/request|response/
     │   └── mapper/
+    ├── security/                    # token checks (SecurityConfig)
     ├── persistence/                 # JPA (@PersistenceAdapter)
     │   ├── InventoryPersistenceAdapter.java
     │   ├── entity/
@@ -297,6 +299,7 @@ quantity        BIGINT
 reference_type  VARCHAR(50)   -- e.g. ORDER, ADJUSTMENT
 reference_id    UUID          -- polymorphic FK
 reason          VARCHAR(255)
+actor_user_id   VARCHAR(255)  -- the member who adjusted by hand, NULL for order movements
 created_at
 ```
 
@@ -304,7 +307,7 @@ created_at
 
 - `inventories`: `(store_id)`, `(sku)`, `(store_id, store_product_id)`
 - `stock_reservations`: `(order_id)`, `(inventory_id)`, `(status)`
-- `stock_movements`: `(inventory_id)`, `(reference_type, reference_id)`, `(created_at)`
+- `stock_movements`: `(inventory_id, created_at, id)`, `(reference_type, reference_id)`, `(created_at)`
 
 ---
 
@@ -344,8 +347,11 @@ awslocal sqs create-queue --queue-name localdev-reservation-expire-queue
 ### Run
 
 ```bash
-./gradlew bootRun
+# localdev: LocalStack and the local Keycloak (port 8180) of the development repo
+./gradlew bootRun --args='--spring.profiles.active=localdev'
 ```
+
+Without this profile, set `OMS_SECURITY_ISSUER_URI` and `OMS_SECURITY_JWK_SET_URI`, or the service does not start.
 
 Application starts on **http://localhost:8058**
 
@@ -364,15 +370,18 @@ http://localhost:8058/swagger-ui.html
 | Method | Path | Visibility | Description |
 |--------|------|------------|-------------|
 | `POST` | `/internal/v1/inventory/inventories` | Internal only | Create inventory records for a product's SKUs (triggered by `ProductCreated` event; hidden from Swagger, blocked at gateway) |
-| `GET` | `/v1/inventory/inventories/{inventoryId}` | Public | Get inventory by ID |
-| `GET` | `/v1/inventory/inventories/products/{productId}` | Public | Get all inventories for a product |
-| `POST` | `/v1/inventory/inventories/{inventoryId}` | Public | Adjust stock (`movementType`: any `StockMovementType`) |
+| `GET` | `/v1/inventory/inventories/products/{productId}` | Anyone, no token | Get all inventories for a product (storefront) |
+| `GET` | `/v1/inventory/merchants/{merchantId}/stores/{storeId}/inventories/{inventoryId}` | Members of the store | Get one inventory |
+| `GET` | `/v1/inventory/merchants/{merchantId}/stores/{storeId}/products/{productId}/inventories` | Members of the store | Get a product's inventories in the store |
+| `POST` | `/v1/inventory/merchants/{merchantId}/stores/{storeId}/inventories/{inventoryId}/stock-adjustments` | Owner, or manager of the store | Adjust stock (`movementType`: any type except the hold types) |
+| `POST` | `/v1/inventory/inventories/{inventoryId}` | Owner, or manager of the store | Deprecated: the same, with `merchantId` and `storeId` in the body |
 
 ### Stock Movements
 
 | Method | Path | Visibility | Description |
 |--------|------|------------|-------------|
-| `GET` | `/v1/inventory/inventories/stock-movements/{inventoryId}` | Public | Get stock movement history of one inventory |
+| `GET` | `/v1/inventory/merchants/{merchantId}/stores/{storeId}/inventories/{inventoryId}/stock-movements` | Members of the store | Stock movement history, newest first, in pages (`pageSize` 1–50, `after`) |
+| `GET` | `/v1/inventory/inventories/stock-movements/{inventoryId}` | Members of the store | Deprecated: the whole history of one inventory |
 
 > Reservation operations (reserve, confirm, expire) are triggered internally via messaging, not direct API calls.
 

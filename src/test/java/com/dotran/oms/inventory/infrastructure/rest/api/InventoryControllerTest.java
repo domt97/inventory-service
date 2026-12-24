@@ -1,5 +1,6 @@
 package com.dotran.oms.inventory.infrastructure.rest.api;
 
+import com.dotran.oms.core.domain.id.UserId;
 import com.dotran.oms.inventory.application.command.AdjustStockCmd;
 import com.dotran.oms.inventory.application.dto.InventoryDetailDto;
 import com.dotran.oms.inventory.application.usecase.inventory.AdjustStockUseCase;
@@ -7,7 +8,6 @@ import com.dotran.oms.inventory.application.usecase.inventory.LoadInventoryUseCa
 import com.dotran.oms.inventory.infrastructure.rest.dto.request.AdjustStockRequest;
 import com.dotran.oms.inventory.infrastructure.rest.dto.response.InventoryDetailResponse;
 import com.dotran.oms.inventory.infrastructure.rest.mapper.InventoryRestMapper;
-import com.dotran.oms.core.domain.id.InventoryId;
 import com.dotran.oms.core.domain.id.ProductId;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -26,6 +26,8 @@ import static org.mockito.Mockito.*;
 @ExtendWith(MockitoExtension.class)
 @DisplayName("InventoryController")
 class InventoryControllerTest {
+
+    private static final UserId ACTOR = UserId.of("kc-lan");
 
     @Mock
     private AdjustStockUseCase adjustStockUseCase;
@@ -48,30 +50,14 @@ class InventoryControllerTest {
         InventoryDetailDto dto = mock(InventoryDetailDto.class);
         InventoryDetailResponse response = mock(InventoryDetailResponse.class);
 
-        when(restMapper.toAdjustStockCmd(inventoryUUID, request)).thenReturn(cmd);
+        when(restMapper.toAdjustStockCmd(ACTOR, inventoryUUID, request)).thenReturn(cmd);
         when(adjustStockUseCase.adjust(cmd)).thenReturn(dto);
         when(restMapper.toInventoryDetailResponse(dto)).thenReturn(response);
 
-        InventoryDetailResponse result = controller.adjustStock(inventoryUUID, request);
+        InventoryDetailResponse result = controller.adjustStock(ACTOR, inventoryUUID, request);
 
         assertSame(response, result);
         verify(adjustStockUseCase).adjust(cmd);
-    }
-
-    @Test
-    @DisplayName("getInventory — calls loadById with wrapped InventoryId, maps result")
-    void shouldGetInventory() {
-        UUID inventoryUUID = UUID.randomUUID();
-        InventoryDetailDto dto = mock(InventoryDetailDto.class);
-        InventoryDetailResponse response = mock(InventoryDetailResponse.class);
-
-        when(loadInventoryUseCase.loadById(InventoryId.of(inventoryUUID))).thenReturn(dto);
-        when(restMapper.toInventoryDetailResponse(dto)).thenReturn(response);
-
-        InventoryDetailResponse result = controller.getInventory(inventoryUUID);
-
-        assertSame(response, result);
-        verify(loadInventoryUseCase).loadById(InventoryId.of(inventoryUUID));
     }
 
     @Test

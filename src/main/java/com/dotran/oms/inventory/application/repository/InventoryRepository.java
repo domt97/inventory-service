@@ -24,6 +24,12 @@ public interface InventoryRepository {
 
     Optional<Inventory> getById(InventoryId inventoryId);
 
+    /** The inventory only when it belongs to this merchant and store. */
+    Optional<Inventory> getByIdAndMerchantAndStore(InventoryId inventoryId, MerchantId merchantId, StoreId storeId);
+
+    /** The product's inventories in the merchant's store; empty when there is none. */
+    List<Inventory> getByMerchantStoreAndProduct(MerchantId merchantId, StoreId storeId, ProductId productId);
+
     List<Inventory> getAllById(Collection<InventoryId> inventoryIds);
 
     List<Inventory> getByProductId(ProductId productId);

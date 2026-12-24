@@ -1,6 +1,5 @@
 package com.dotran.oms.inventory.domain.model;
 
-import com.dotran.oms.core.exception.ValidationException;
 import com.dotran.oms.inventory.domain.enums.InventoryStatus;
 import com.dotran.oms.inventory.domain.enums.StockMovementType;
 import com.dotran.oms.inventory.domain.exception.InsufficientStockException;
@@ -137,12 +136,6 @@ public class Inventory extends BaseDomain<InventoryId> {
     private void validatePositive(Long quantity) {
         if (quantity <= 0) {
             throw new InvalidQuantityException();
-        }
-    }
-
-    public void validateMerchantAndStore(MerchantId merchantId, StoreId storeId) {
-        if (!this.merchantId.equals(merchantId) || !this.storeId.equals(storeId)) {
-            throw new ValidationException("Inventory does not belong to the specified merchant or store");
         }
     }
 }

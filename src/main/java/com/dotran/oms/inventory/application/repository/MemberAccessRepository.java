@@ -1,8 +1,10 @@
 package com.dotran.oms.inventory.application.repository;
 
 import com.dotran.oms.core.domain.id.MerchantId;
+import com.dotran.oms.core.domain.id.StoreId;
 import com.dotran.oms.core.domain.id.UserId;
 import com.dotran.oms.inventory.application.command.MemberSnapshotCmd;
+import com.dotran.oms.inventory.domain.enums.MemberRole;
 
 import java.time.Instant;
 import java.util.Optional;
@@ -24,6 +26,9 @@ public interface MemberAccessRepository {
 
     /** What is stored for this member, compared with the given merchant and user; empty when there is no row. */
     Optional<StoredMember> stored(UUID memberId, MerchantId merchantId, UserId userId);
+
+    /** The role of the user's ACTIVE membership of the merchant when it covers the store; empty otherwise. No row lock. */
+    Optional<MemberRole> activeRole(UserId userId, MerchantId merchantId, StoreId storeId);
 
     /** Only a comparison and a version leave the adapter, never the stored ids. */
     record StoredMember(boolean sameMerchantAndUser, long version) {

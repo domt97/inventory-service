@@ -1,5 +1,6 @@
 package com.dotran.oms.inventory.common.mapper;
 
+import com.dotran.oms.core.domain.id.UserId;
 import com.dotran.oms.core.mapper.IdMapper;
 import com.dotran.oms.inventory.common.id.StockMovementId;
 import com.dotran.oms.inventory.common.id.StockReservationId;
@@ -17,5 +18,11 @@ public interface InternalIdMapper extends IdMapper {
     @Named("toStockReservationId")
     default StockReservationId toStockReservationId(Long id) {
         return id == null ? null : new StockReservationId(id);
+    }
+
+    /** Null-safe: most movements have no actor, and UserId refuses null. */
+    @Named("toUserId")
+    default UserId toUserId(String id) {
+        return id == null ? null : UserId.of(id);
     }
 }

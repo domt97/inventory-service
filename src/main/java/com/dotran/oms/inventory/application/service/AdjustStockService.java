@@ -5,12 +5,13 @@ import com.dotran.oms.inventory.application.dto.InventoryDetailDto;
 import com.dotran.oms.inventory.application.mapper.InventoryMapper;
 import com.dotran.oms.inventory.application.repository.InventoryRepository;
 import com.dotran.oms.inventory.application.repository.StockMovementRepository;
+import com.dotran.oms.inventory.application.service.access.StockAccessGuard;
 import com.dotran.oms.inventory.application.usecase.inventory.AdjustStockUseCase;
 import com.dotran.oms.inventory.domain.exception.InsufficientStockException;
+import com.dotran.oms.inventory.domain.exception.InventoryNotFoundException;
 import com.dotran.oms.inventory.domain.model.Inventory;
 import com.dotran.oms.inventory.domain.model.StockMovement;
 import com.dotran.oms.core.annotation.UseCase;
-import com.dotran.oms.core.exception.NotFoundException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.transaction.annotation.Transactional;
@@ -20,6 +21,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Slf4j
 public class AdjustStockService implements AdjustStockUseCase {
 
+    private final StockAccessGuard accessGuard;
     private final InventoryRepository repository;
     private final StockMovementRepository stockMovementRepository;
     private final InventoryMapper inventoryMapper;
@@ -27,10 +29,12 @@ public class AdjustStockService implements AdjustStockUseCase {
     @Override
     @Transactional
     public InventoryDetailDto adjust(AdjustStockCmd cmd) {
-        Inventory inventory = repository.getById(cmd.getInventoryId())
-                .orElseThrow(() -> new NotFoundException("Inventory not found"));
+        accessGuard.requireEditor(cmd.getActor(), cmd.getMerchantId(), cmd.getStoreId());
 
-        inventory.validateMerchantAndStore(cmd.getMerchantId(), cmd.getStoreId());
+        // Scoped: the guard lets an OWNER pass for any store id, so this query is what keeps another merchant's row out.
+        Inventory inventory = repository.getByIdAndMerchantAndStore(cmd.getInventoryId(), cmd.getMerchantId(), cmd.getStoreId())
+                .orElseThrow(InventoryNotFoundException::new);
+
         inventory.adjust(cmd.getMovementType(), cmd.getQuantity()); // domain validation
 
         // Inventory.adjust already refused every type that is neither stock in nor stock out (the order holds).
@@ -53,7 +57,8 @@ public class AdjustStockService implements AdjustStockUseCase {
                 cmd.getQuantity(),
                 cmd.getReferenceType(),
                 cmd.getReferenceId(),
-                cmd.getReason()
+                cmd.getReason(),
+                cmd.getActor()
         ));
 
         log.info("Inventory adjusted: id = {}, type: {}, quantity: {}",

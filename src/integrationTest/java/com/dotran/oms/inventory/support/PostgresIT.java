@@ -1,5 +1,12 @@
 package com.dotran.oms.inventory.support;
 
+import com.dotran.oms.inventory.application.mapper.InventoryMapperImpl;
+import com.dotran.oms.inventory.application.mapper.StockMovementMapperImpl;
+import com.dotran.oms.inventory.application.metrics.StockAccessMetrics;
+import com.dotran.oms.inventory.application.service.AdjustStockService;
+import com.dotran.oms.inventory.application.service.GetStockMovementService;
+import com.dotran.oms.inventory.application.service.LoadInventoryService;
+import com.dotran.oms.inventory.application.service.access.StockAccessGuard;
 import com.dotran.oms.inventory.application.config.ReservationProperties;
 import com.dotran.oms.inventory.application.service.ApplyMemberSnapshotService;
 import com.dotran.oms.inventory.application.service.ConfirmStockReservationService;
@@ -98,6 +105,15 @@ public abstract class PostgresIT {
         return id;
     }
 
+    /** An active membership as the consumer stores it; an OWNER covers all stores and lists none. */
+    protected void grantAccess(String userId, UUID merchantId, String role, UUID... stores) {
+        String ids = java.util.Arrays.stream(stores).map(UUID::toString)
+                .collect(java.util.stream.Collectors.joining(",", "{", "}"));
+        jdbc.update("INSERT INTO merchant_member_access (member_id, user_id, merchant_id, role, all_stores, store_ids, active, "
+                + "version, updated_at) VALUES (?, ?, ?, ?, ?, CAST(? AS uuid[]), true, 1, now())", UUID.randomUUID(), userId,
+                merchantId, role, "OWNER".equals(role), ids);
+    }
+
     protected long quantity(UUID inventoryId) {
         return jdbc.queryForObject("SELECT quantity FROM inventories WHERE id = ?", Long.class, inventoryId);
     }
@@ -118,12 +134,28 @@ public abstract class PostgresIT {
     })
     @EnableConfigurationProperties(ReservationProperties.class)
     @Import({ReserveStockService.class, ConfirmStockReservationService.class, ReleaseStockReservationService.class,
-            ExpireByInventoryTransaction.class, ApplyMemberSnapshotService.class, StockReplyFactory.class, MdcProperties.class, MdcPropagation.class})
+            ExpireByInventoryTransaction.class, ApplyMemberSnapshotService.class,
+            StockAccessGuard.class, AdjustStockService.class, LoadInventoryService.class, GetStockMovementService.class,
+            InventoryMapperImpl.class, StockMovementMapperImpl.class, StockReplyFactory.class, MdcProperties.class, MdcPropagation.class})
     static class Config {
 
         @Bean
         Clock clock() {
             return Clock.systemUTC();
+        }
+
+        /** Refusals are counted for real, in MicrometerStockAccessMetricsTest; here they only need a port. */
+        @Bean
+        StockAccessMetrics stockAccessMetrics() {
+            return new StockAccessMetrics() {
+                @Override
+                public void notFound() {
+                }
+
+                @Override
+                public void forbidden() {
+                }
+            };
         }
 
         @Bean

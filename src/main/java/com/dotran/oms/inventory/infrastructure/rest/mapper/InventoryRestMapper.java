@@ -5,6 +5,8 @@ import com.dotran.oms.inventory.application.command.CreateInventoryCmd;
 import com.dotran.oms.inventory.application.dto.InventoryDetailDto;
 import com.dotran.oms.inventory.infrastructure.rest.dto.request.AdjustStockRequest;
 import com.dotran.oms.inventory.infrastructure.rest.dto.request.CreateInventoryRequest;
+import com.dotran.oms.inventory.infrastructure.rest.dto.request.StockAdjustmentRequest;
+import com.dotran.oms.core.domain.id.UserId;
 import com.dotran.oms.inventory.infrastructure.rest.dto.response.InventoryDetailResponse;
 import com.dotran.oms.core.mapper.IdMapper;
 import org.mapstruct.Mapper;
@@ -31,12 +33,25 @@ public abstract class InventoryRestMapper {
     @Mapping(target = "merchantId", expression = "java(idMapper.toMerchantId(request.getMerchantId()))")
     @Mapping(target = "storeId", expression = "java(idMapper.toStoreId(request.getStoreId()))")
     @Mapping(target = "inventoryId", expression = "java(idMapper.toInventoryId(inventoryId))")
-    @Mapping(target = "quantity", source = "request.quantity")
+    @Mapping(target = "actor", source = "actor")
+    @Mapping(target = "quantity", expression = "java(request.getQuantity().longValueExact())")
     @Mapping(target = "movementType", source = "request.movementType")
     @Mapping(target = "referenceType", source = "request.referenceType")
     @Mapping(target = "referenceId", expression = "java(idMapper.toReferenceId(request.getReferenceId()))")
     @Mapping(target = "reason", source = "request.reason")
-    public abstract AdjustStockCmd toAdjustStockCmd(UUID inventoryId, AdjustStockRequest request);
+    public abstract AdjustStockCmd toAdjustStockCmd(UserId actor, UUID inventoryId, AdjustStockRequest request);
+
+    @Mapping(target = "actor", source = "actor")
+    @Mapping(target = "merchantId", expression = "java(idMapper.toMerchantId(merchantId))")
+    @Mapping(target = "storeId", expression = "java(idMapper.toStoreId(storeId))")
+    @Mapping(target = "inventoryId", expression = "java(idMapper.toInventoryId(inventoryId))")
+    @Mapping(target = "quantity", expression = "java(request.getQuantity().longValueExact())")
+    @Mapping(target = "movementType", source = "request.movementType")
+    @Mapping(target = "referenceType", source = "request.referenceType")
+    @Mapping(target = "referenceId", expression = "java(idMapper.toReferenceId(request.getReferenceId()))")
+    @Mapping(target = "reason", source = "request.reason")
+    public abstract AdjustStockCmd toAdjustStockCmd(UserId actor, UUID merchantId, UUID storeId, UUID inventoryId,
+                                                    StockAdjustmentRequest request);
 
     public abstract InventoryDetailResponse toInventoryDetailResponse(InventoryDetailDto inventoryDetailDto);
 

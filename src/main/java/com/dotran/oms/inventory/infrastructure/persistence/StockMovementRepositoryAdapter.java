@@ -10,6 +10,9 @@ import com.dotran.oms.inventory.infrastructure.persistence.entity.StockMovementE
 import com.dotran.oms.inventory.infrastructure.persistence.jpa.SpringDataStockMovementRepository;
 import com.dotran.oms.core.annotation.PersistenceAdapter;
 import com.dotran.oms.core.domain.id.InventoryId;
+import com.dotran.oms.core.domain.id.MerchantId;
+import com.dotran.oms.core.domain.id.StoreId;
+import com.dotran.oms.inventory.application.dto.StockMovementCursor;
 import lombok.RequiredArgsConstructor;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -39,6 +42,16 @@ public class StockMovementRepositoryAdapter implements StockMovementRepository {
                 .stream()
                 .map(mapper::fromEntity)
                 .toList();
+    }
+
+    @Override
+    public List<StockMovement> page(InventoryId inventoryId, MerchantId merchantId, StoreId storeId,
+                                    StockMovementCursor after, int limit) {
+        List<StockMovementEntity> rows = after == null
+                ? repository.findFirstPage(inventoryId.getValue(), merchantId.getValue(), storeId.getValue(), limit)
+                : repository.findPageAfter(inventoryId.getValue(), merchantId.getValue(), storeId.getValue(),
+                        after.createdAt(), after.id(), limit);
+        return rows.stream().map(mapper::fromEntity).toList();
     }
 
     @Override

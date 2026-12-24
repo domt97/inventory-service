@@ -116,6 +116,19 @@ public class InventoryPersistenceAdapter implements InventoryRepository {
     }
 
     @Override
+    public Optional<Inventory> getByIdAndMerchantAndStore(InventoryId inventoryId, MerchantId merchantId, StoreId storeId) {
+        return springDataInventoryRepository.findByIdAndMerchantIdAndStoreId(inventoryId.getValue(),
+                merchantId.getValue(), storeId.getValue()).map(mapper::fromEntity);
+    }
+
+    @Override
+    public List<Inventory> getByMerchantStoreAndProduct(MerchantId merchantId, StoreId storeId, ProductId productId) {
+        return springDataInventoryRepository.findAllByMerchantIdAndStoreIdAndStoreProductIdOrderBySku(
+                merchantId.getValue(), storeId.getValue(), productId.getValue())
+                .stream().map(mapper::fromEntity).toList();
+    }
+
+    @Override
     public List<Inventory> getAllById(Collection<InventoryId> inventoryIds) {
         return springDataInventoryRepository
                 .findAllById(inventoryIds.stream().map(InventoryId::getValue).toList())

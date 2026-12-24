@@ -21,6 +21,7 @@ public abstract class StockMovementPersistenceMapper {
     @Mapping(target = "storeId", expression = "java(idMapper.toStoreId(entity.getStoreId()))")
     @Mapping(target = "inventoryId", expression = "java(idMapper.toInventoryId(entity.getInventoryId()))")
     @Mapping(target = "referenceId", expression = "java(idMapper.toReferenceId(entity.getReferenceId()))")
+    @Mapping(target = "actorUserId", expression = "java(idMapper.toUserId(entity.getActorUserId()))")
     public abstract StockMovement fromEntity(StockMovementEntity entity);
 
     @Mapping(target = "id", source = "id.value")
@@ -28,5 +29,6 @@ public abstract class StockMovementPersistenceMapper {
     @Mapping(target = "storeId", source = "storeId.value")
     @Mapping(target = "inventoryId", source = "inventoryId.value")
     @Mapping(target = "referenceId", source = "referenceId.value")
+    @Mapping(target = "actorUserId", source = "actorUserId.value")
     public abstract StockMovementEntity fromStockMovement(StockMovement stockMovement);
 }

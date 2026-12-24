@@ -1,5 +1,8 @@
 package com.dotran.oms.inventory;
 
+import com.dotran.oms.inventory.infrastructure.metrics.MicrometerStockAccessMetrics;
+import com.dotran.oms.inventory.infrastructure.security.SecurityConfig;
+import org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration;
 import com.dotran.oms.inventory.infrastructure.metrics.MicrometerMemberProjectionMetrics;
 import com.dotran.oms.inventory.infrastructure.rest.exception.InventoryExceptionHandler;
 import io.awspring.cloud.autoconfigure.sqs.SqsAutoConfiguration;
@@ -26,17 +29,20 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * The two-port wiring of this service's application.yaml on real servers (random ports), which MockMvc cannot build.
  * A small web context without database, Kafka and SQS: the whole application is not started here, because it would need
- * a broker and a queue. The error handler is the service's own, so a 404 on the main port is what a caller gets.
+ * a broker and a queue. The error handler is the service's own, and so is the security configuration: Spring Boot applies its chains to the management port as well.
  */
 @SpringBootTest(classes = ManagementPortIT.App.class, webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "management.server.port=0")
+        properties = {"management.server.port=0", "oms.security.issuer-uri=http://idp.invalid/realms/oms",
+                "oms.security.jwk-set-uri=http://idp.invalid/realms/oms/certs"})
 @DisplayName("Management port (real servers)")
 class ManagementPortIT {
 
     /** Not a @SpringBootConfiguration: the other integration tests must keep finding InventoryApplication. */
     @EnableAutoConfiguration(exclude = {DataSourceAutoConfiguration.class, HibernateJpaAutoConfiguration.class,
-            FlywayAutoConfiguration.class, KafkaAutoConfiguration.class, SqsAutoConfiguration.class})
-    @Import({InventoryExceptionHandler.class, MicrometerMemberProjectionMetrics.class})
+            FlywayAutoConfiguration.class, KafkaAutoConfiguration.class, SqsAutoConfiguration.class,
+            UserDetailsServiceAutoConfiguration.class})
+    @Import({InventoryExceptionHandler.class, MicrometerMemberProjectionMetrics.class, MicrometerStockAccessMetrics.class,
+            SecurityConfig.class})
     static class App {
     }
 
@@ -53,7 +59,7 @@ class ManagementPortIT {
     }
 
     @Test
-    @DisplayName("management port: health without details and the projection metrics 200; every other endpoint 404")
+    @DisplayName("management port: health without details and our metrics 200; the security chain runs here too, so everything else is 401")
     void managementPort() throws Exception {
         assertThat(managementPort).isNotEqualTo(serverPort);
         HttpResponse<String> health = get(managementPort, "/actuator/health");
@@ -63,16 +69,20 @@ class ManagementPortIT {
             assertThat(get(managementPort, "/actuator/metrics/inventory.access.projection." + metric).statusCode())
                     .as(metric).isEqualTo(200);
         }
-        for (String path : new String[]{"env", "heapdump", "beans", "loggers", "configprops"}) {
-            assertThat(get(managementPort, "/actuator/" + path).statusCode()).as(path).isEqualTo(404);
+        for (String metric : new String[]{"inventory.access.denied", "inventory.security.denied", "security.jwks.fetch.failures"}) {
+            assertThat(get(managementPort, "/actuator/metrics/" + metric).statusCode()).as(metric).isEqualTo(200);
+        }
+        for (String path : new String[]{"/actuator/env", "/actuator/heapdump", "/actuator/beans", "/actuator/loggers",
+                "/actuator/configprops", "/nope"}) {
+            assertThat(get(managementPort, path).statusCode()).as(path).isEqualTo(401);
         }
     }
 
     @Test
-    @DisplayName("main port: no actuator at all")
+    @DisplayName("main port: no actuator, 401 like every other unknown path")
     void mainPort() throws Exception {
         for (String path : new String[]{"/actuator", "/actuator/health", "/actuator/metrics", "/actuator/env"}) {
-            assertThat(get(serverPort, path).statusCode()).as(path).isEqualTo(404);
+            assertThat(get(serverPort, path).statusCode()).as(path).isEqualTo(401);
         }
     }
 }
