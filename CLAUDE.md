@@ -45,7 +45,8 @@ heartbeat table `debezium_heartbeat`).
 
 - **Spring Security** through oms-core (`SecurityConfig`, `oms.security` in `application.yaml`): `/v1` **ENFORCE** (401 without a
   valid token) except one anonymous path, the storefront's `GET /v1/inventory/inventories/products/*` (the same one oms-gateway
-  opens: change both together); `/internal` OPEN (workspace open question 65); every other path denied (Swagger only with
+  opens: change both together); `/internal`: `internal-mode: ENFORCE`, a service token (audience `oms-internal`) whose `azp` is in `app.security.internal-clients` (only
+  `ops`, support; `InternalClientRule`), else 401, or 403 for another client; every other path denied (Swagger only with
   `oms.security.public-docs`, localdev; actuator only on the management port). The issuer and key URLs have no default outside
   `localdev`: without them the service does not start. `@CurrentUser UserId` in controllers.
 
@@ -236,7 +237,7 @@ answers DOWN after up to 20 s (the pool's connection wait): give a probe a longe
 | `inventory.access.projection.failed{kind}` | every failed attempt; `CONNECTION`, `TRANSIENT` or `OTHER` | rising for 5 min: member updates are waiting, a removed member keeps access |
 | `inventory.access.projection.dead_lettered` | records sent to `MerchantMemberChanged.DLT` | any: that member's row is out of date until it is published again |
 | `inventory.access.denied{reason}` | the access checks: `NOT_FOUND` (not a member, or store not held), `FORBIDDEN` (STAFF adjusting) | a sudden rise |
-| `inventory.security.denied{reason}` | the security chains: no token, invalid token, signing keys unavailable | any `KEYS_UNAVAILABLE`; a rise of the others |
+| `inventory.security.denied{reason}` | the security chains: no token, invalid token, a service not named for `/internal`, signing keys unavailable | any `KEYS_UNAVAILABLE`; a rise of the others |
 | `security.jwks.fetch.failures` | gauge: failed fetches of the signing keys in a row | > 0 for 5 min |
 
 `inventory.access.denied` does not count an OWNER naming another merchant's store: the guard passes and the query finds nothing.
@@ -316,7 +317,10 @@ Profile `core` is always included (`spring.profiles.include` in `application.yam
 
 - Kafka DLT topics (`ProductCreated.DLT`, `ProductUpdated.DLT`, `ReserveStock.DLT`, `ConfirmStockReservation.DLT`, `ReleaseStockReservation.DLT`, `MerchantMemberChanged.DLT`) have no alerting and no replay tool; records there are only visible as an ERROR log, and for `MerchantMemberChanged.DLT` also in the metric `dead_lettered` (oms-workspace open question 17). **A stock command in a DLT gets no reply**: order-service's saga notices by its timeout (a reserve) or keeps re-sending (a confirm or release, with an alert from attempt 3; ADR 0006, 0007). SQS `reservation-expire` has no DLQ.
 - The command topics' producer is order-service (`PlaceCheckout` still off until its go-live gates): no end-to-end test runs both services yet; the consumers are tested with unit and integration tests and with messages sent by hand. order-service deduplicates the replies by its order state, not by `causationId` (ADR 0006 obligation 4, amended 2026-11-22), so a re-published reply needs nothing special here. Locally Kafka has no ACLs; in production only order-service may write the command topics (ADR 0006).
-- The internal `POST /internal/v1/inventory/inventories` (`CreateInventoryService`, kept for support, no caller today) bypasses the catalog version gate and creates **INACTIVE** rows (not orderable, BR-INV-08). Such a row becomes orderable only through a later `ProductUpdated` of that product, and only if the request's `productId` owns the SKU in the catalog (otherwise the sync skips it as claimed by another product and it stays INACTIVE); `ProductCreated` (also from a DLT replay) never changes an existing row, so support makes it sellable by changing the product in stores-service. A row in another merchant or store makes every later event of that product go to the DLT. It inserts in request order (not sorted by SKU), so it can deadlock with the sync; Postgres aborts one side and the sync is retried. Stock can still be adjusted on an INACTIVE row (BR-INV-10).
+- The internal `POST /internal/v1/inventory/inventories` (`CreateInventoryService`, kept for support, no caller today; needs an `ops` service token: `development` `docs/local-data.md`, *a service token*) bypasses the catalog version gate and creates **INACTIVE** rows (not orderable, BR-INV-08). Such a row becomes orderable only through a later `ProductUpdated` of that product, and only if the request's `productId` owns the SKU in the catalog (otherwise the sync skips it as claimed by another product and it stays INACTIVE); `ProductCreated` (also from a DLT replay) never changes an existing row, so support makes it sellable by changing the product in stores-service. A row in another merchant or store makes every later event of that product go to the DLT. It inserts in request order (not sorted by SKU), so it can deadlock with the sync; Postgres aborts one side and the sync is retried. Stock can still be adjusted on an INACTIVE row (BR-INV-10).
+- **`OMS_SECURITY_INTERNALMODE=OPEN` is an emergency switch with limits**: calls to `/internal` without a token pass again (a
+  WARN at startup), but a token that is sent is still checked. It helps with a wrong client list; not with a wrong issuer
+  or audience, nor with keys that cannot be loaded.
 - Replies are published only while the connector's slot exists: rows written before the slot was created, or while it was lost, are never published (the outbox is always empty, nothing to re-read).
 - Order headers (`stock_reservation_orders`) are never cleaned up (one row per order).
 - The storefront read by product takes no merchant and returns exact quantities and `merchantId` to anyone (workspace open question 34).

@@ -369,7 +369,7 @@ http://localhost:8058/swagger-ui.html
 
 | Method | Path | Visibility | Description |
 |--------|------|------------|-------------|
-| `POST` | `/internal/v1/inventory/inventories` | Internal only | Create inventory records for a product's SKUs (triggered by `ProductCreated` event; hidden from Swagger, blocked at gateway) |
+| `POST` | `/internal/v1/inventory/inventories` | Service token of client `ops` | Create inventory records for a product's SKUs (support only; hidden from Swagger, blocked at gateway) |
 | `GET` | `/v1/inventory/inventories/products/{productId}` | Anyone, no token | Get all inventories for a product (storefront) |
 | `GET` | `/v1/inventory/merchants/{merchantId}/stores/{storeId}/inventories/{inventoryId}` | Members of the store | Get one inventory |
 | `GET` | `/v1/inventory/merchants/{merchantId}/stores/{storeId}/products/{productId}/inventories` | Members of the store | Get a product's inventories in the store |

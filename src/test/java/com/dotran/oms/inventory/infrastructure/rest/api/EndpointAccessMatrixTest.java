@@ -98,7 +98,7 @@ class EndpointAccessMatrixTest {
         MEMBER,
         /** The storefront's read, no token (BR-USR-05). */
         ANONYMOUS,
-        /** Other services; OPEN until they authenticate (open question 65). */
+        /** The services in app.security.internal-clients: support's ops client only. */
         INTERNAL
     }
 
@@ -174,21 +174,47 @@ class EndpointAccessMatrixTest {
     }
 
     @Test
-    @DisplayName("without a token: MEMBER 401 and no use case called; ANONYMOUS and INTERNAL pass the chain")
+    @DisplayName("without a token: MEMBER and INTERNAL 401 and no use case called; ANONYMOUS passes the chain")
     void withoutToken() throws Exception {
         for (Map.Entry<String, Access> e : EXPECTED.entrySet()) {
             String[] parts = e.getKey().split(" ", 2);
             String path = parts[1].replaceAll("\\{[^}]+}", UUID.randomUUID().toString());
             int status = mvc.perform(request(HttpMethod.valueOf(parts[0]), path)).andReturn().getResponse().getStatus();
-            if (e.getValue() == Access.MEMBER) {
+            if (e.getValue() != Access.ANONYMOUS) {
                 assertThat(status).as(e.getKey()).isEqualTo(401);
             } else {
                 assertThat(status).as(e.getKey()).isNotIn(401, 403);
             }
         }
-        verifyNoInteractions(adjust, movements);
+        verifyNoInteractions(adjust, movements, create);
         verify(load).loadByProductId(any()); // the anonymous read, and nothing else
         org.mockito.Mockito.verifyNoMoreInteractions(load);
+    }
+
+    @Test
+    @DisplayName("/internal: ops passes the chain; another service, a staff client or no azp 403; a malformed token 401")
+    void internalClients() throws Exception {
+        // An empty body is a 400 from the controller, so the request got through the chain.
+        mvc.perform(internalCreate().with(serviceToken("ops"))).andExpect(status().isBadRequest());
+        for (String client : new String[]{"order-service", "oms-gateway", "OPS", "", null}) {
+            mvc.perform(internalCreate().with(serviceToken(client))).andExpect(status().isForbidden())
+                    .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+        }
+        mvc.perform(internalCreate().header("Authorization", "Bearer garbage")).andExpect(status().isUnauthorized());
+        verifyNoInteractions(create);
+    }
+
+    private static MockHttpServletRequestBuilder internalCreate() {
+        return post("/internal/v1/inventory/inventories").contentType(MediaType.APPLICATION_JSON).content("");
+    }
+
+    private static RequestPostProcessor serviceToken(String client) {
+        return jwt().jwt(token -> {
+            token.subject("service-account").audience(List.of("oms-internal"));
+            if (client != null) {
+                token.claim("azp", client);
+            }
+        });
     }
 
     @Test
