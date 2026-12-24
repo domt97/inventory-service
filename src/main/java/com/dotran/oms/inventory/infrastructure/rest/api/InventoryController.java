@@ -2,31 +2,20 @@ package com.dotran.oms.inventory.infrastructure.rest.api;
 
 import com.dotran.oms.core.annotation.WebAdapter;
 import com.dotran.oms.core.domain.id.ProductId;
-import com.dotran.oms.core.domain.id.UserId;
-import com.dotran.oms.core.security.CurrentUser;
-import com.dotran.oms.inventory.application.command.AdjustStockCmd;
-import com.dotran.oms.inventory.application.dto.InventoryDetailDto;
-import com.dotran.oms.inventory.application.usecase.inventory.AdjustStockUseCase;
 import com.dotran.oms.inventory.application.usecase.inventory.LoadInventoryUseCase;
-import com.dotran.oms.inventory.infrastructure.rest.dto.request.AdjustStockRequest;
 import com.dotran.oms.inventory.infrastructure.rest.dto.response.InventoryDetailResponse;
 import com.dotran.oms.inventory.infrastructure.rest.mapper.InventoryRestMapper;
-import com.dotran.oms.inventory.infrastructure.security.SecurityConfig;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
-import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
-import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
@@ -42,35 +31,8 @@ import java.util.UUID;
 @Slf4j
 public class InventoryController {
 
-    private final AdjustStockUseCase adjustStockUseCase;
     private final LoadInventoryUseCase loadInventoryUseCase;
     private final InventoryRestMapper restMapper;
-
-    @SecurityRequirement(name = SecurityConfig.BEARER)
-    @Operation(summary = "Adjust stock (old path)", deprecated = true, description = "Use POST "
-            + "/v1/inventory/merchants/{merchantId}/stores/{storeId}/inventories/{inventoryId}/stock-adjustments. The same "
-            + "checks: OWNER, or a MANAGER of the store named in the body. Not idempotent: a repeat counts twice. Removed once the Seller Centre has moved.")
-    @ApiResponses(value = {
-            @ApiResponse(responseCode = "200", description = "Inventory adjusted successfully",
-                    content = @Content(mediaType = "application/json", schema = @Schema(implementation = InventoryDetailResponse.class))),
-            @ApiResponse(responseCode = "400", description = "Invalid request body", content = @Content),
-            @ApiResponse(responseCode = "401", description = "No or invalid token (code UNAUTHENTICATED)", content = @Content),
-            @ApiResponse(responseCode = "403", description = "STAFF may not adjust (code FORBIDDEN)", content = @Content),
-            @ApiResponse(responseCode = "404", description = "No such inventory in this store, or the caller may not act for the store", content = @Content),
-            @ApiResponse(responseCode = "409", description = "INSUFFICIENT_STOCK: not enough available stock", content = @Content),
-            @ApiResponse(responseCode = "503", description = "STOCK_BUSY: check the movements, then try again (Retry-After)", content = @Content)
-    })
-    @PostMapping("/{inventoryId}")
-    @ResponseStatus(HttpStatus.OK)
-    public InventoryDetailResponse adjustStock(
-            @CurrentUser UserId actor,
-            @PathVariable UUID inventoryId,
-            @RequestBody @Valid AdjustStockRequest adjustStockRequest) {
-        AdjustStockCmd adjustStockCmd = restMapper.toAdjustStockCmd(actor, inventoryId, adjustStockRequest);
-        InventoryDetailDto inventoryDetailDto = adjustStockUseCase.adjust(adjustStockCmd);
-
-        return restMapper.toInventoryDetailResponse(inventoryDetailDto);
-    }
 
     @Operation(summary = "A product's availability (storefront)", description = "Anonymous (BR-USR-05): no access check.")
     @ApiResponses(value = {

@@ -48,14 +48,6 @@ public class StockMovementRepositoryAdapter implements StockMovementRepository {
     }
 
     @Override
-    public List<StockMovement> getByInventoryId(InventoryId inventoryId) {
-        return repository.findAllByInventoryId(inventoryId.getValue())
-                .stream()
-                .map(mapper::fromEntity)
-                .toList();
-    }
-
-    @Override
     public List<StockMovement> page(InventoryId inventoryId, MerchantId merchantId, StoreId storeId,
                                     StockMovementCursor after, int limit) {
         List<StockMovementEntity> rows = after == null

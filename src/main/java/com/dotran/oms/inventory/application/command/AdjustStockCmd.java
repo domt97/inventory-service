@@ -29,6 +29,6 @@ public class AdjustStockCmd {
     private ReferenceId referenceId;
     private String reason;
 
-    /** Makes a repeat count once (BR-INV-12); null on the old path only, which has no protection. */
+    /** Makes a repeat count once (BR-INV-12); AdjustStockService refuses a command without it. */
     private UUID idempotencyKey;
 }

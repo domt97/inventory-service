@@ -2,7 +2,6 @@ package com.dotran.oms.inventory.application.service;
 
 import com.dotran.oms.inventory.application.command.ListStockMovementsCmd;
 import com.dotran.oms.inventory.application.dto.StockMovementCursor;
-import com.dotran.oms.inventory.application.dto.StockMovementDto;
 import com.dotran.oms.inventory.application.dto.StockMovementPage;
 import com.dotran.oms.inventory.application.mapper.StockMovementMapper;
 import com.dotran.oms.inventory.application.repository.InventoryRepository;
@@ -10,11 +9,8 @@ import com.dotran.oms.inventory.application.repository.StockMovementRepository;
 import com.dotran.oms.inventory.application.service.access.StockAccessGuard;
 import com.dotran.oms.inventory.application.usecase.movement.GetStockMovementsUseCase;
 import com.dotran.oms.inventory.domain.exception.InventoryNotFoundException;
-import com.dotran.oms.inventory.domain.model.Inventory;
 import com.dotran.oms.inventory.domain.model.StockMovement;
 import com.dotran.oms.core.annotation.UseCase;
-import com.dotran.oms.core.domain.id.InventoryId;
-import com.dotran.oms.core.domain.id.UserId;
 import lombok.RequiredArgsConstructor;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -43,17 +39,5 @@ public class GetStockMovementService implements GetStockMovementsUseCase {
         StockMovement last = more ? items.get(items.size() - 1) : null;
         return new StockMovementPage(items.stream().map(stockMovementMapper::toStockMovementDto).toList(),
                 last == null ? null : new StockMovementCursor(last.getCreatedAt(), last.getId().getValue()));
-    }
-
-    /** The one use case that reads before the guard: only the row knows its merchant and store. Refused = not found. */
-    @Override
-    @Transactional(readOnly = true)
-    public List<StockMovementDto> getStockMovements(UserId actor, InventoryId inventoryId) {
-        Inventory inventory = inventoryRepository.getById(inventoryId).orElseThrow(InventoryNotFoundException::new);
-        accessGuard.requireReader(actor, inventory.getMerchantId(), inventory.getStoreId());
-
-        return stockMovementRepository.getByInventoryId(inventory.getId()).stream()
-                .map(stockMovementMapper::toStockMovementDto)
-                .toList();
     }
 }

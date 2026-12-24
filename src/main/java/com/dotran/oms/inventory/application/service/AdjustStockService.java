@@ -19,6 +19,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
+import java.util.Objects;
 
 /**
  * A manual stock adjustment, once per key (BR-INV-12). The movement is written <b>before</b> the stock changes, because it
@@ -46,6 +47,8 @@ public class AdjustStockService implements AdjustStockUseCase {
     @Override
     @Transactional(timeout = 10)
     public InventoryDetailDto adjust(AdjustStockCmd cmd) {
+        // A missing key is a wiring mistake: the movement would be written, but a repeat would count twice.
+        Objects.requireNonNull(cmd.getIdempotencyKey(), "idempotencyKey");
         timeouts.applyLocal(LOCK_TIMEOUT, STATEMENT_TIMEOUT); // reads no data
         accessGuard.requireEditor(cmd.getActor(), cmd.getMerchantId(), cmd.getStoreId());
 

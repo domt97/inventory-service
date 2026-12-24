@@ -220,14 +220,6 @@ class StockAdjustIdempotencyIT extends PostgresIT {
     }
 
     @Test
-    @DisplayName("the old path has no key: two identical adjustments count twice")
-    void withoutKey() {
-        in(5, null);
-        assertThat(in(5, null).getQuantity()).isEqualTo(20);
-        assertThat(movements()).isEqualTo(2);
-    }
-
-    @Test
     @DisplayName("a repeat is checked like any adjust: STAFF 403, a stranger 404")
     void repeatByOthers() {
         in(5, key);

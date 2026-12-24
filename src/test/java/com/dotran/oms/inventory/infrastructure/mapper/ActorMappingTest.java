@@ -9,7 +9,6 @@ import com.dotran.oms.inventory.common.mapper.InternalIdMapperImpl;
 import com.dotran.oms.inventory.domain.enums.StockMovementType;
 import com.dotran.oms.inventory.domain.model.StockMovement;
 import com.dotran.oms.inventory.infrastructure.persistence.entity.StockMovementEntity;
-import com.dotran.oms.inventory.infrastructure.rest.dto.request.AdjustStockRequest;
 import com.dotran.oms.inventory.infrastructure.rest.dto.request.StockAdjustmentRequest;
 import com.dotran.oms.inventory.infrastructure.rest.mapper.InventoryRestMapper;
 import com.dotran.oms.inventory.infrastructure.rest.mapper.InventoryRestMapperImpl;
@@ -38,7 +37,7 @@ class ActorMappingTest {
     }
 
     private void assertComplete(AdjustStockCmd cmd) {
-        assertThat(cmd).hasNoNullFieldsOrPropertiesExcept("idempotencyKey");
+        assertThat(cmd).hasNoNullFieldsOrProperties();
         assertThat(cmd.getActor()).isEqualTo(ACTOR);
         assertThat(cmd.getMerchantId()).isEqualTo(MerchantId.of(merchant));
         assertThat(cmd.getStoreId()).isEqualTo(StoreId.of(store));
@@ -50,7 +49,7 @@ class ActorMappingTest {
     }
 
     @Test
-    @DisplayName("both adjust requests map every field of the command; only the new one has a key")
+    @DisplayName("the adjust request maps every field of the command, with its key")
     void requests() {
         InventoryRestMapper mapper = withIds(new InventoryRestMapperImpl());
 
@@ -58,14 +57,9 @@ class ActorMappingTest {
         AdjustStockCmd scoped = mapper.toAdjustStockCmd(ACTOR, merchant, store, inventory, key, StockAdjustmentRequest.builder()
                 .quantity(new BigDecimal("12")).movementType(StockMovementType.RECEIVE).referenceType("MANUAL")
                 .referenceId(reference).reason("batch").build());
-        AdjustStockCmd old = mapper.toAdjustStockCmd(ACTOR, inventory, AdjustStockRequest.builder().merchantId(merchant)
-                .storeId(store).quantity(new BigDecimal("12")).movementType(StockMovementType.RECEIVE)
-                .referenceType("MANUAL").referenceId(reference).reason("batch").build());
 
         assertComplete(scoped);
-        assertComplete(old);
         assertThat(scoped.getIdempotencyKey()).isEqualTo(key);
-        assertThat(old.getIdempotencyKey()).isNull();
     }
 
     @Test

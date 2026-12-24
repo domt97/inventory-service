@@ -1,11 +1,7 @@
 package com.dotran.oms.inventory.infrastructure.rest.api;
 
-import com.dotran.oms.core.domain.id.UserId;
-import com.dotran.oms.inventory.application.command.AdjustStockCmd;
 import com.dotran.oms.inventory.application.dto.InventoryDetailDto;
-import com.dotran.oms.inventory.application.usecase.inventory.AdjustStockUseCase;
 import com.dotran.oms.inventory.application.usecase.inventory.LoadInventoryUseCase;
-import com.dotran.oms.inventory.infrastructure.rest.dto.request.AdjustStockRequest;
 import com.dotran.oms.inventory.infrastructure.rest.dto.response.InventoryDetailResponse;
 import com.dotran.oms.inventory.infrastructure.rest.mapper.InventoryRestMapper;
 import com.dotran.oms.core.domain.id.ProductId;
@@ -20,17 +16,11 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
 @DisplayName("InventoryController")
 class InventoryControllerTest {
-
-    private static final UserId ACTOR = UserId.of("kc-lan");
-
-    @Mock
-    private AdjustStockUseCase adjustStockUseCase;
 
     @Mock
     private LoadInventoryUseCase loadInventoryUseCase;
@@ -40,25 +30,6 @@ class InventoryControllerTest {
 
     @InjectMocks
     private InventoryController controller;
-
-    @Test
-    @DisplayName("adjustStock — maps request and path id to command, calls use case, maps result")
-    void shouldAdjustStock() {
-        UUID inventoryUUID = UUID.randomUUID();
-        AdjustStockRequest request = mock(AdjustStockRequest.class);
-        AdjustStockCmd cmd = mock(AdjustStockCmd.class);
-        InventoryDetailDto dto = mock(InventoryDetailDto.class);
-        InventoryDetailResponse response = mock(InventoryDetailResponse.class);
-
-        when(restMapper.toAdjustStockCmd(ACTOR, inventoryUUID, request)).thenReturn(cmd);
-        when(adjustStockUseCase.adjust(cmd)).thenReturn(dto);
-        when(restMapper.toInventoryDetailResponse(dto)).thenReturn(response);
-
-        InventoryDetailResponse result = controller.adjustStock(ACTOR, inventoryUUID, request);
-
-        assertSame(response, result);
-        verify(adjustStockUseCase).adjust(cmd);
-    }
 
     @Test
     @DisplayName("getAllProductInventory — calls loadByProductId with wrapped ProductId, maps result list")

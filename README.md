@@ -236,8 +236,7 @@ src/main/java/com/dotran/oms/inventory/
     ├── rest/                        # REST API (@WebAdapter)
     │   ├── api/
     │   │   ├── StoreInventoryController.java     # a store's stock, for its members
-    │   │   ├── InventoryController.java          # storefront read, old adjust
-    │   │   └── StockMovementController.java
+    │   │   └── InventoryController.java          # storefront read
     │   ├── internal/
     │   │   └── InventoryInternalController.java  # hidden from Swagger, internal only
     │   ├── dto/request|response/
@@ -375,14 +374,12 @@ http://localhost:8058/swagger-ui.html
 | `GET` | `/v1/inventory/merchants/{merchantId}/stores/{storeId}/inventories/{inventoryId}` | Members of the store | Get one inventory |
 | `GET` | `/v1/inventory/merchants/{merchantId}/stores/{storeId}/products/{productId}/inventories` | Members of the store | Get a product's inventories in the store |
 | `POST` | `/v1/inventory/merchants/{merchantId}/stores/{storeId}/inventories/{inventoryId}/stock-adjustments` | Owner, or manager of the store | Adjust stock (`movementType`: any type except the hold types). Header `Idempotency-Key` (UUID) required: a repeat counts once |
-| `POST` | `/v1/inventory/inventories/{inventoryId}` | Owner, or manager of the store | Deprecated: the same without a key (a repeat counts twice), with `merchantId` and `storeId` in the body |
 
 ### Stock Movements
 
 | Method | Path | Visibility | Description |
 |--------|------|------------|-------------|
 | `GET` | `/v1/inventory/merchants/{merchantId}/stores/{storeId}/inventories/{inventoryId}/stock-movements` | Members of the store | Stock movement history, newest first, in pages (`pageSize` 1–50, `after`) |
-| `GET` | `/v1/inventory/inventories/stock-movements/{inventoryId}` | Members of the store | Deprecated: the whole history of one inventory |
 
 > Reservation operations (reserve, confirm, expire) are triggered internally via messaging, not direct API calls.
 

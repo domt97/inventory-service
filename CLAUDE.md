@@ -36,7 +36,7 @@ heartbeat table `debezium_heartbeat`).
 | | `application/event` | `StockReply` (reply payloads, plain values only), `OutboxMessage`, `StockReplyFactory` |
 | | `application/metrics` | `MemberProjectionMetrics`, `StockAccessMetrics` (outbound ports; Micrometer adapters in `infrastructure/metrics`) |
 | | `application/config` | `@ConfigurationProperties` used by use cases (`ReservationExpiryProperties`, `ReservationProperties`) |
-| Infrastructure | `infrastructure/rest/{api,internal,dto,mapper,exception}` | `StoreInventoryController` under `/v1/inventory/merchants/{merchantId}/stores/{storeId}`; `InventoryController` and `StockMovementController` (the old paths and the storefront read) under `/v1/inventory/inventories`; internal controller under `/internal/v1/inventory/inventories` (`@Hidden`); `InventoryExceptionHandler` |
+| Infrastructure | `infrastructure/rest/{api,internal,dto,mapper,exception}` | `StoreInventoryController` under `/v1/inventory/merchants/{merchantId}/stores/{storeId}`; `InventoryController` (the storefront read) under `/v1/inventory/inventories`; internal controller under `/internal/v1/inventory/inventories` (`@Hidden`); `InventoryExceptionHandler` |
 | | `infrastructure/security` | `SecurityConfig` (oms-core `OmsSecurity`), `ManagementPortRequestMatcher`, `MicrometerSecurityDenialListener` |
 | | `infrastructure/persistence/{entity,jpa}` | Adapters, entities, `SpringDataXxxRepository` (native SQL for stock updates) |
 | | `infrastructure/message` (+ `dto`) | Kafka/SQS consumers = anti-corruption layer; external event and command DTOs live here, never in `domain`; `StockCommandMapping` (shared mapping of the stock commands) |
@@ -53,12 +53,10 @@ heartbeat table `debezium_heartbeat`).
   |---|---|
   | `GET …/merchants/{merchantId}/stores/{storeId}/inventories/{inventoryId}`, `…/products/{productId}/inventories`, `…/inventories/{inventoryId}/stock-movements` | OWNER, or a MANAGER or STAFF holding the store (`requireReader`) |
   | `POST …/merchants/{merchantId}/stores/{storeId}/inventories/{inventoryId}/stock-adjustments` | OWNER, or a MANAGER holding the store (`requireEditor`) |
-  | old `POST /v1/inventory/inventories/{inventoryId}` (merchant and store from the body), old `GET /v1/inventory/inventories/stock-movements/{inventoryId}` (from the row) | the same two rules; deprecated, removed once oms-web has moved (workspace `architecture/plans/store-staff-auth.md` step 13) |
 
 - **Every seller use case calls `StockAccessGuard` before it reads or writes any data.** Answers: 401 → request shape 400 → not a member or store not held 404 →
   STAFF adjusting 403 (also for an unknown inventory: it does not say whether the id exists) → no such row in this store 404 →
-  key already used 409 (or a repeat's 200) → the domain's own 400 or 409. Every 404 is "Inventory not found". The old movements path has to read the row before the guard,
-  and answers a refused caller exactly as an unknown id.
+  key already used 409 (or a repeat's 200) → the domain's own 400 or 409. Every 404 is "Inventory not found".
 - **A rejected body is never logged**: `InventoryExceptionHandler` logs the number of field errors only, because oms-core's line
   prints the value, here a seller's free text.
 - **The guard lets an OWNER pass for any store id**: it does not know which store is whose. So every query behind it filters by
@@ -73,8 +71,8 @@ heartbeat table `debezium_heartbeat`).
   ids, so ids do not follow time.
 - **An adjust counts once per `Idempotency-Key`** (BR-INV-12; a UUID, required on `…/stock-adjustments`, 400 without it), kept on its
   movement (`uk_stock_movement_idempotency_key`, V9: one key per inventory). The same key and content again: 200 with the current
-  stock, nothing written. Other content: 409 `IDEMPOTENCY_KEY_REUSED`. A refusal leaves the key free. The old path has no key: a
-  repeat there counts twice (workspace open question 84).
+  stock, nothing written. Other content: 409 `IDEMPOTENCY_KEY_REUSED`. A refusal leaves the key free. `AdjustStockService`
+  refuses a command without a key (a wiring mistake); a new caller must pass one.
   - `AdjustStockService` **writes the movement before the stock rule and the stock**: "take out 10 of 10" repeated would otherwise be
     refused at 0. A second request with the key waits on the index for the first. Keep that order, and never write a key while
     holding an inventory row: that is what rules out a deadlock.
@@ -321,5 +319,5 @@ Profile `core` is always included (`spring.profiles.include` in `application.yam
 - The internal `POST /internal/v1/inventory/inventories` (`CreateInventoryService`, kept for support, no caller today) bypasses the catalog version gate and creates **INACTIVE** rows (not orderable, BR-INV-08). Such a row becomes orderable only through a later `ProductUpdated` of that product, and only if the request's `productId` owns the SKU in the catalog (otherwise the sync skips it as claimed by another product and it stays INACTIVE); `ProductCreated` (also from a DLT replay) never changes an existing row, so support makes it sellable by changing the product in stores-service. A row in another merchant or store makes every later event of that product go to the DLT. It inserts in request order (not sorted by SKU), so it can deadlock with the sync; Postgres aborts one side and the sync is retried. Stock can still be adjusted on an INACTIVE row (BR-INV-10).
 - Replies are published only while the connector's slot exists: rows written before the slot was created, or while it was lost, are never published (the outbox is always empty, nothing to re-read).
 - Order headers (`stock_reservation_orders`) are never cleaned up (one row per order).
-- The storefront read by product takes no merchant and returns exact quantities and `merchantId` to anyone (workspace open question 34). The old movements path returns every row, unpaged (workspace open question 52); both old seller paths go with step 13.
+- The storefront read by product takes no merchant and returns exact quantities and `merchantId` to anyone (workspace open question 34).
 - `ProductCreatedEvent` and `ProductUpdatedEvent` DTOs duplicate the producer's classes in stores-service — keep both in sync with `oms-workspace/architecture/contracts/events/*.schema.json`.
