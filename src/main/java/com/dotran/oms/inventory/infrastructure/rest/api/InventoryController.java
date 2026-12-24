@@ -1,5 +1,9 @@
 package com.dotran.oms.inventory.infrastructure.rest.api;
 
+import com.dotran.oms.core.annotation.WebAdapter;
+import com.dotran.oms.core.domain.id.ProductId;
+import com.dotran.oms.core.domain.id.UserId;
+import com.dotran.oms.core.security.CurrentUser;
 import com.dotran.oms.inventory.application.command.AdjustStockCmd;
 import com.dotran.oms.inventory.application.dto.InventoryDetailDto;
 import com.dotran.oms.inventory.application.usecase.inventory.AdjustStockUseCase;
@@ -8,10 +12,6 @@ import com.dotran.oms.inventory.infrastructure.rest.dto.request.AdjustStockReque
 import com.dotran.oms.inventory.infrastructure.rest.dto.response.InventoryDetailResponse;
 import com.dotran.oms.inventory.infrastructure.rest.mapper.InventoryRestMapper;
 import com.dotran.oms.inventory.infrastructure.security.SecurityConfig;
-import com.dotran.oms.core.annotation.WebAdapter;
-import com.dotran.oms.core.domain.id.ProductId;
-import com.dotran.oms.core.domain.id.UserId;
-import com.dotran.oms.core.security.CurrentUser;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -49,7 +49,7 @@ public class InventoryController {
     @SecurityRequirement(name = SecurityConfig.BEARER)
     @Operation(summary = "Adjust stock (old path)", deprecated = true, description = "Use POST "
             + "/v1/inventory/merchants/{merchantId}/stores/{storeId}/inventories/{inventoryId}/stock-adjustments. The same "
-            + "checks: OWNER, or a MANAGER of the store named in the body. Removed once the Seller Centre has moved.")
+            + "checks: OWNER, or a MANAGER of the store named in the body. Not idempotent: a repeat counts twice. Removed once the Seller Centre has moved.")
     @ApiResponses(value = {
             @ApiResponse(responseCode = "200", description = "Inventory adjusted successfully",
                     content = @Content(mediaType = "application/json", schema = @Schema(implementation = InventoryDetailResponse.class))),
@@ -57,7 +57,8 @@ public class InventoryController {
             @ApiResponse(responseCode = "401", description = "No or invalid token (code UNAUTHENTICATED)", content = @Content),
             @ApiResponse(responseCode = "403", description = "STAFF may not adjust (code FORBIDDEN)", content = @Content),
             @ApiResponse(responseCode = "404", description = "No such inventory in this store, or the caller may not act for the store", content = @Content),
-            @ApiResponse(responseCode = "409", description = "Not enough available stock", content = @Content)
+            @ApiResponse(responseCode = "409", description = "INSUFFICIENT_STOCK: not enough available stock", content = @Content),
+            @ApiResponse(responseCode = "503", description = "STOCK_BUSY: check the movements, then try again (Retry-After)", content = @Content)
     })
     @PostMapping("/{inventoryId}")
     @ResponseStatus(HttpStatus.OK)

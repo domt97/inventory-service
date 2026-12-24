@@ -38,7 +38,7 @@ class ActorMappingTest {
     }
 
     private void assertComplete(AdjustStockCmd cmd) {
-        assertThat(cmd).hasNoNullFieldsOrProperties();
+        assertThat(cmd).hasNoNullFieldsOrPropertiesExcept("idempotencyKey");
         assertThat(cmd.getActor()).isEqualTo(ACTOR);
         assertThat(cmd.getMerchantId()).isEqualTo(MerchantId.of(merchant));
         assertThat(cmd.getStoreId()).isEqualTo(StoreId.of(store));
@@ -50,32 +50,44 @@ class ActorMappingTest {
     }
 
     @Test
-    @DisplayName("both adjust requests map every field of the command, the actor included")
+    @DisplayName("both adjust requests map every field of the command; only the new one has a key")
     void requests() {
         InventoryRestMapper mapper = withIds(new InventoryRestMapperImpl());
 
-        assertComplete(mapper.toAdjustStockCmd(ACTOR, merchant, store, inventory, StockAdjustmentRequest.builder()
+        UUID key = UUID.randomUUID();
+        AdjustStockCmd scoped = mapper.toAdjustStockCmd(ACTOR, merchant, store, inventory, key, StockAdjustmentRequest.builder()
                 .quantity(new BigDecimal("12")).movementType(StockMovementType.RECEIVE).referenceType("MANUAL")
-                .referenceId(reference).reason("batch").build()));
-        assertComplete(mapper.toAdjustStockCmd(ACTOR, inventory, AdjustStockRequest.builder().merchantId(merchant)
+                .referenceId(reference).reason("batch").build());
+        AdjustStockCmd old = mapper.toAdjustStockCmd(ACTOR, inventory, AdjustStockRequest.builder().merchantId(merchant)
                 .storeId(store).quantity(new BigDecimal("12")).movementType(StockMovementType.RECEIVE)
-                .referenceType("MANUAL").referenceId(reference).reason("batch").build()));
+                .referenceType("MANUAL").referenceId(reference).reason("batch").build());
+
+        assertComplete(scoped);
+        assertComplete(old);
+        assertThat(scoped.getIdempotencyKey()).isEqualTo(key);
+        assertThat(old.getIdempotencyKey()).isNull();
     }
 
     @Test
-    @DisplayName("the movement's actor survives both ways, and a movement without one stays without one")
+    @DisplayName("a stored movement is read with its actor and key, and one without them stays without")
     void persistence() {
         StockMovementPersistenceMapper mapper = withIds(new StockMovementPersistenceMapperImpl());
-        StockMovement movement = StockMovement.builder().merchantId(MerchantId.of(merchant)).storeId(StoreId.of(store))
-                .inventoryId(InventoryId.of(inventory)).type(StockMovementType.RECEIVE).quantity(1L).actorUserId(ACTOR).build();
+        UUID key = UUID.randomUUID();
+        StockMovementEntity entity = new StockMovementEntity();
+        entity.setMerchantId(merchant);
+        entity.setStoreId(store);
+        entity.setInventoryId(inventory);
+        entity.setReferenceId(reference);
+        entity.setActorUserId("kc-lan");
+        entity.setIdempotencyKey(key);
 
-        StockMovementEntity entity = mapper.fromStockMovement(movement);
-        assertThat(entity.getActorUserId()).isEqualTo("kc-lan");
-        assertThat(mapper.fromEntity(entity).getActorUserId()).isEqualTo(ACTOR);
+        StockMovement movement = mapper.fromEntity(entity);
+        assertThat(movement.getActorUserId()).isEqualTo(ACTOR);
+        assertThat(movement.getIdempotencyKey()).isEqualTo(key);
+        assertThat(movement.getReferenceId().getValue()).isEqualTo(reference);
 
-        entity.setActorUserId(null);
-        StockMovement old = mapper.fromEntity(entity);
+        StockMovement old = mapper.fromEntity(new StockMovementEntity());
         assertThat(old.getActorUserId()).isNull();
-        assertThat(mapper.fromStockMovement(old).getActorUserId()).isNull();
+        assertThat(old.getIdempotencyKey()).isNull();
     }
 }

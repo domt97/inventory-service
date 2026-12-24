@@ -1,14 +1,14 @@
 package com.dotran.oms.inventory.infrastructure.rest.mapper;
 
+import com.dotran.oms.core.domain.id.UserId;
+import com.dotran.oms.core.mapper.IdMapper;
 import com.dotran.oms.inventory.application.command.AdjustStockCmd;
 import com.dotran.oms.inventory.application.command.CreateInventoryCmd;
 import com.dotran.oms.inventory.application.dto.InventoryDetailDto;
 import com.dotran.oms.inventory.infrastructure.rest.dto.request.AdjustStockRequest;
 import com.dotran.oms.inventory.infrastructure.rest.dto.request.CreateInventoryRequest;
 import com.dotran.oms.inventory.infrastructure.rest.dto.request.StockAdjustmentRequest;
-import com.dotran.oms.core.domain.id.UserId;
 import com.dotran.oms.inventory.infrastructure.rest.dto.response.InventoryDetailResponse;
-import com.dotran.oms.core.mapper.IdMapper;
 import org.mapstruct.Mapper;
 import org.mapstruct.Mapping;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -39,6 +39,7 @@ public abstract class InventoryRestMapper {
     @Mapping(target = "referenceType", source = "request.referenceType")
     @Mapping(target = "referenceId", expression = "java(idMapper.toReferenceId(request.getReferenceId()))")
     @Mapping(target = "reason", source = "request.reason")
+    @Mapping(target = "idempotencyKey", ignore = true)
     public abstract AdjustStockCmd toAdjustStockCmd(UserId actor, UUID inventoryId, AdjustStockRequest request);
 
     @Mapping(target = "actor", source = "actor")
@@ -50,8 +51,9 @@ public abstract class InventoryRestMapper {
     @Mapping(target = "referenceType", source = "request.referenceType")
     @Mapping(target = "referenceId", expression = "java(idMapper.toReferenceId(request.getReferenceId()))")
     @Mapping(target = "reason", source = "request.reason")
+    @Mapping(target = "idempotencyKey", source = "idempotencyKey")
     public abstract AdjustStockCmd toAdjustStockCmd(UserId actor, UUID merchantId, UUID storeId, UUID inventoryId,
-                                                    StockAdjustmentRequest request);
+                                                    UUID idempotencyKey, StockAdjustmentRequest request);
 
     public abstract InventoryDetailResponse toInventoryDetailResponse(InventoryDetailDto inventoryDetailDto);
 

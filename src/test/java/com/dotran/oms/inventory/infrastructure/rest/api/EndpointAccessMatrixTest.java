@@ -18,6 +18,8 @@ import com.dotran.oms.inventory.application.usecase.inventory.CreateInventoryUse
 import com.dotran.oms.inventory.application.usecase.inventory.LoadInventoryUseCase;
 import com.dotran.oms.inventory.application.usecase.movement.GetStockMovementsUseCase;
 import com.dotran.oms.inventory.common.mapper.InternalIdMapperImpl;
+import com.dotran.oms.inventory.domain.exception.IdempotencyKeyReusedException;
+import com.dotran.oms.inventory.domain.exception.InsufficientStockException;
 import com.dotran.oms.inventory.domain.exception.InventoryNotFoundException;
 import com.dotran.oms.inventory.infrastructure.rest.exception.InventoryExceptionHandler;
 import com.dotran.oms.inventory.infrastructure.rest.mapper.InventoryRestMapperImpl;
@@ -39,6 +41,8 @@ import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.annotation.ComponentScan;
 import org.springframework.context.annotation.FilterType;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.QueryTimeoutException;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
@@ -48,6 +52,7 @@ import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.servlet.mvc.method.RequestMappingInfo;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
+import java.sql.SQLException;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -67,6 +72,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -128,8 +134,16 @@ class EndpointAccessMatrixTest {
         return jwt().jwt(token -> token.subject(ACTOR.getValue()).audience(List.of("oms-api")));
     }
 
-    private static MockHttpServletRequestBuilder json(String path, String body) {
+    private static final String KEY = "Idempotency-Key";
+    private static final UUID SOME_KEY = UUID.randomUUID();
+
+    private static MockHttpServletRequestBuilder jsonWithoutKey(String path, String body) {
         return post(path).contentType(MediaType.APPLICATION_JSON).content(body);
+    }
+
+    /** With a valid key, so that a 400 is about the body. The old path ignores it. */
+    private static MockHttpServletRequestBuilder json(String path, String body) {
+        return jsonWithoutKey(path, body).header(KEY, SOME_KEY.toString().toUpperCase());
     }
 
     /** The body of both adjust paths; the new one ignores the merchant and store. */
@@ -203,6 +217,8 @@ class EndpointAccessMatrixTest {
             assertThat(c.getStoreId()).isEqualTo(StoreId.of(store));
             assertThat(c.getQuantity()).isEqualTo(15L);
         });
+        // An unmapped key would be null, which protects nothing. Upper case is the same key.
+        assertThat(cmd.getAllValues()).extracting(AdjustStockCmd::getIdempotencyKey).containsExactly(SOME_KEY, null);
     }
 
     @ParameterizedTest
@@ -210,7 +226,8 @@ class EndpointAccessMatrixTest {
     @DisplayName("a quantity that is not a positive whole number in range is 400 on both paths, and nothing is adjusted")
     void badQuantities(String quantity) throws Exception {
         for (String path : new String[]{adjustPath, oldAdjustPath}) {
-            mvc.perform(json(path, body(quantity, "")).with(lan())).andExpect(status().isBadRequest());
+            mvc.perform(json(path, body(quantity, "")).with(lan())).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.errors[0]").value(org.hamcrest.Matchers.startsWith("quantity: ")));
         }
         verifyNoInteractions(adjust);
     }
@@ -220,7 +237,7 @@ class EndpointAccessMatrixTest {
     void badTexts(CapturedOutput output) throws Exception {
         for (String path : new String[]{adjustPath, oldAdjustPath}) {
             for (String extra : new String[]{",\"reason\":\"PRIVATE-NOTE" + "x".repeat(256) + "\"", ",\"reason\":\"PRIVATE-NOTE\\u0000b\"",
-                    ",\"referenceType\":\"PRIVATE-NOTE" + "x".repeat(51) + "\"", ",\"referenceType\":\"\\u0000\""}) {
+                    ",\"referenceType\":\"PRIVATE-NOTE" + "x".repeat(51) + "\"", ",\"referenceType\":\"\\u0000\"", ",\"reason\":\"PRIVATE-NOTE\\ud83d\""}) {
                 mvc.perform(json(path, body("1", extra)).with(lan())).andExpect(status().isBadRequest())
                         .andExpect(jsonPath("$.error").value("Validation failed")).andExpect(jsonPath("$.errors.length()").value(1))
                         .andExpect(content().string(not(containsString("PRIVATE-NOTE"))));
@@ -228,7 +245,7 @@ class EndpointAccessMatrixTest {
         }
         verifyNoInteractions(adjust);
         assertThat(output.getAll()).contains("Validation failed: 1 field error(s)").doesNotContain("PRIVATE-NOTE");
-        mvc.perform(json(adjustPath, body("1", ",\"reason\":\"" + "x".repeat(254) + "\\n\"")).with(lan())).andExpect(status().isOk());
+        mvc.perform(json(adjustPath, body("1", ",\"reason\":\"" + "x".repeat(252) + "\\n\\ud83d\\ude00\"")).with(lan())).andExpect(status().isOk());
     }
 
     @Test
@@ -279,5 +296,61 @@ class EndpointAccessMatrixTest {
         mvc.perform(get(movementsPath).queryParam(parts[0], parts[1]).with(lan())).andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.status").value(400)).andExpect(content().string(not(containsString("abc-secret"))));
         verifyNoInteractions(movements);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", " ", "abc-secret", "1-1-1-1-1", "null"})
+    @DisplayName("new path: a key that is not a UUID is 400, not repeated in the answer, nothing adjusted")
+    void badKeys(String key) throws Exception {
+        mvc.perform(jsonWithoutKey(adjustPath, body("1", "")).header(KEY, key).with(lan())).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("Idempotency-Key must be one UUID"));
+        verifyNoInteractions(adjust);
+    }
+
+    @Test
+    @DisplayName("the key is required on the new path (none or two: 400) and not on the old one")
+    void keyRequired() throws Exception {
+        mvc.perform(jsonWithoutKey(adjustPath, body("1", "")).with(lan())).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("Idempotency-Key must be one UUID"));
+        mvc.perform(jsonWithoutKey(adjustPath, body("1", "")).header(KEY, SOME_KEY, UUID.randomUUID()).with(lan()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("Idempotency-Key must be one UUID"));
+        verifyNoInteractions(adjust);
+
+        mvc.perform(jsonWithoutKey(oldAdjustPath, body("1", "")).with(lan())).andExpect(status().isOk());
+    }
+
+    @Test
+    @DisplayName("each refusal of an adjust has its code: reused key and insufficient stock 409, busy 503 with Retry-After")
+    void adjustCodes() throws Exception {
+        when(adjust.adjust(any())).thenThrow(new IdempotencyKeyReusedException());
+        mvc.perform(json(adjustPath, body("1", "")).with(lan())).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("IDEMPOTENCY_KEY_REUSED"));
+
+        org.mockito.Mockito.reset(adjust);
+        when(adjust.adjust(any())).thenThrow(new InsufficientStockException());
+        for (String path : new String[]{adjustPath, oldAdjustPath}) {
+            mvc.perform(json(path, body("1", "")).with(lan())).andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.code").value("INSUFFICIENT_STOCK"));
+        }
+
+        org.mockito.Mockito.reset(adjust);
+        // From a Spring Data repository, and as the EntityManager itself throws them.
+        for (RuntimeException busy : List.of(new QueryTimeoutException("x", new SQLException("secret row", "57014")),
+                new jakarta.persistence.QueryTimeoutException("x", new SQLException("secret row", "57014")),
+                new org.hibernate.TransactionException("transaction timeout expired"))) {
+            org.mockito.Mockito.reset(adjust);
+            when(adjust.adjust(any())).thenThrow(busy);
+            for (String path : new String[]{adjustPath, oldAdjustPath}) {
+                mvc.perform(json(path, body("1", "")).with(lan())).andExpect(status().isServiceUnavailable())
+                        .andExpect(header().string("Retry-After", "1")).andExpect(jsonPath("$.code").value("STOCK_BUSY"))
+                        .andExpect(content().string(not(containsString("secret row"))));
+            }
+        }
+
+        org.mockito.Mockito.reset(adjust);
+        when(adjust.adjust(any())).thenThrow(new DataIntegrityViolationException("x", new SQLException("secret row", "23505")));
+        mvc.perform(json(adjustPath, body("1", "")).with(lan())).andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.error").value("Internal Server Error")).andExpect(jsonPath("$.code").doesNotExist());
     }
 }
