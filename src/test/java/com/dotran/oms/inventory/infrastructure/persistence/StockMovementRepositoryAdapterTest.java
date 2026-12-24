@@ -85,37 +85,6 @@ class StockMovementRepositoryAdapterTest {
         assertFalse(adapter.insertAdjustment(movement));
     }
 
-    @Nested
-    @DisplayName("getByInventoryId")
-    class GetByInventoryId {
-
-        @Test
-        @DisplayName("unwraps inventoryId UUID, queries, and returns mapped domain objects")
-        void shouldReturnMovementsByInventoryId() {
-            StockMovement movement = buildMovement();
-            StockMovementEntity entity = buildEntity(1L);
-
-            when(repository.findAllByInventoryId(inventoryUUID)).thenReturn(List.of(entity));
-            when(mapper.fromEntity(entity)).thenReturn(movement);
-
-            List<StockMovement> result = adapter.getByInventoryId(inventoryId);
-
-            assertEquals(1, result.size());
-            assertSame(movement, result.get(0));
-            verify(repository).findAllByInventoryId(inventoryUUID);
-        }
-
-        @Test
-        @DisplayName("returns empty list when no movements found")
-        void shouldReturnEmptyWhenNoMovements() {
-            when(repository.findAllByInventoryId(inventoryUUID)).thenReturn(List.of());
-
-            List<StockMovement> result = adapter.getByInventoryId(inventoryId);
-
-            assertTrue(result.isEmpty());
-        }
-    }
-
     @Test
     @DisplayName("page: the first page has its own query; a cursor passes its instant and id")
     void shouldPage() {

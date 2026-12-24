@@ -77,7 +77,8 @@ class StockAccessIT extends PostgresIT {
 
     private InventoryDetailDto adjust(String user, UUID m, UUID s, UUID id, StockMovementType type, long quantity) {
         return adjust.adjust(AdjustStockCmd.builder().actor(UserId.of(user)).merchantId(MerchantId.of(m)).storeId(StoreId.of(s))
-                .inventoryId(InventoryId.of(id)).movementType(type).quantity(quantity).reason("it").build());
+                .inventoryId(InventoryId.of(id)).movementType(type).quantity(quantity).reason("it")
+                .idempotencyKey(UUID.randomUUID()).build());
     }
 
     private InventoryDetailDto read(String user, UUID m, UUID s, UUID id) {
@@ -121,14 +122,13 @@ class StockAccessIT extends PostgresIT {
     }
 
     @Test
-    @DisplayName("every role of the store reads; the page and the old path show the same movements")
+    @DisplayName("every role of the store reads; the page shows the movement")
     void readByRole() {
         adjust("owner", merchant, store, item, StockMovementType.RECEIVE, 5);
         for (String user : List.of("owner", "manager", "staff")) {
             assertThat(read(user, merchant, store, item).getQuantity()).as(user).isEqualTo(15);
             assertThat(product(user, merchant, store)).as(user).extracting(InventoryDetailDto::getId).containsExactly(item);
             assertThat(page(user, merchant, store, item, 20, null).items()).as(user).hasSize(1);
-            assertThat(movements.getStockMovements(UserId.of(user), InventoryId.of(item))).as(user).hasSize(1);
         }
     }
 
@@ -140,9 +140,8 @@ class StockAccessIT extends PostgresIT {
             notFound(() -> read(user, merchant, store, item));
             notFound(() -> product(user, merchant, store));
             notFound(() -> page(user, merchant, store, item, 20, null));
-            // Old path: a refused caller and an unknown id are the same answer.
-            notFound(() -> movements.getStockMovements(UserId.of(user), InventoryId.of(item)));
-            notFound(() -> movements.getStockMovements(UserId.of(user), InventoryId.of(UUID.randomUUID())));
+            // A refused caller and an unknown id are the same answer.
+            notFound(() -> page(user, merchant, store, UUID.randomUUID(), 20, null));
         }
         assertNothingWritten();
     }
@@ -157,7 +156,7 @@ class StockAccessIT extends PostgresIT {
         }
         notFound(() -> adjust("owner", foreignMerchant, foreignStore, foreignItem, StockMovementType.RECEIVE, 5));
         notFound(() -> adjust("owner", merchant, otherStore, item, StockMovementType.RECEIVE, 5));
-        notFound(() -> movements.getStockMovements(UserId.of("owner"), InventoryId.of(foreignItem)));
+        notFound(() -> page("owner", foreignMerchant, foreignStore, foreignItem, 20, null));
         assertThat(product("owner", merchant, foreignStore)).isEmpty();
         assertNothingWritten();
     }

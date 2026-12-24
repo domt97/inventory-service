@@ -14,8 +14,6 @@ import java.util.UUID;
 
 public interface SpringDataStockMovementRepository extends JpaRepository<StockMovementEntity, Long> {
 
-    List<StockMovementEntity> findAllByInventoryId(UUID inventoryId);
-
     Optional<StockMovementEntity> findByInventoryIdAndMerchantIdAndStoreIdAndIdempotencyKey(
             UUID inventoryId, UUID merchantId, UUID storeId, UUID idempotencyKey);
 

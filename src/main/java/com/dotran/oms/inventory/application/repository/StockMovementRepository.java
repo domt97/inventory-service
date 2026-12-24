@@ -25,8 +25,6 @@ public interface StockMovementRepository {
     /** The movement a key made in the merchant's and store's inventory. */
     Optional<StockMovement> getByIdempotencyKey(InventoryId inventoryId, MerchantId merchantId, StoreId storeId, UUID key);
 
-    List<StockMovement> getByInventoryId(InventoryId inventoryId);
-
     /** At most {@code limit} movements of the merchant's and store's inventory, newest first, after the cursor when given. */
     List<StockMovement> page(InventoryId inventoryId, MerchantId merchantId, StoreId storeId, StockMovementCursor after,
                              int limit);

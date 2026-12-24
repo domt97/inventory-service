@@ -110,6 +110,7 @@ class AdjustStockServiceTest {
                 .movementType(type)
                 .quantity(quantity)
                 .reason("Test adjustment")
+                .idempotencyKey(UUID.randomUUID())
                 .build();
     }
 
@@ -172,6 +173,17 @@ class AdjustStockServiceTest {
     }
 
     @Test
+    @DisplayName("a command without a key is a wiring mistake: refused before anything is read or written (BR-INV-12)")
+    void shouldRefuseACommandWithoutAKey() {
+        AdjustStockCmd cmd = buildCmd(StockMovementType.ADJUSTMENT_IN, 50L);
+        cmd.setIdempotencyKey(null);
+
+        assertThrows(NullPointerException.class, () -> adjustStockService.adjust(cmd));
+
+        verifyNoInteractions(timeouts, accessGuard, repository, stockMovementRepository, inventoryMapper);
+    }
+
+    @Test
     @DisplayName("the movement with the key is written first, then the stock changes, then the row is read for the answer")
     void shouldWriteTheMovementFirst() {
         UUID key = UUID.randomUUID();
@@ -227,7 +239,6 @@ class AdjustStockServiceTest {
     /** A command of 50 units whose key already made a movement of {@code stored} units. */
     private AdjustStockCmd repeat(long stored) {
         AdjustStockCmd cmd = buildCmd(StockMovementType.ADJUSTMENT_IN, 50L);
-        cmd.setIdempotencyKey(UUID.randomUUID());
         Inventory inventory = buildInventory(100L, 0L);
         when(repository.getByIdAndMerchantAndStore(inventoryId, merchantId, storeId)).thenReturn(Optional.of(inventory));
         when(stockMovementRepository.insertAdjustment(any())).thenReturn(false);
