@@ -63,6 +63,10 @@ public class StockMovementEntity {
     @Column(length = 255)
     private String reason;
 
+    /** The IdP subject behind a manual adjustment (V7); null for every other movement. */
+    @Column(name = "actor_user_id")
+    private String actorUserId;
+
     @CreationTimestamp
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;

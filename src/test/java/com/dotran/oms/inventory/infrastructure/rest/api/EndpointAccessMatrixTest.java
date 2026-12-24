@@ -1,0 +1,283 @@
+package com.dotran.oms.inventory.infrastructure.rest.api;
+
+import com.dotran.oms.core.domain.id.MerchantId;
+import com.dotran.oms.core.domain.id.StoreId;
+import com.dotran.oms.core.domain.id.UserId;
+import com.dotran.oms.core.exception.ForbiddenException;
+import com.dotran.oms.core.logging.MdcProperties;
+import com.dotran.oms.core.rest.GlobalExceptionHandler;
+import com.dotran.oms.core.rest.logging.RequestLoggingProperties;
+import com.dotran.oms.inventory.application.command.AdjustStockCmd;
+import com.dotran.oms.inventory.application.command.ListStockMovementsCmd;
+import com.dotran.oms.inventory.application.dto.InventoryDetailDto;
+import com.dotran.oms.inventory.application.dto.StockMovementCursor;
+import com.dotran.oms.inventory.application.dto.StockMovementDto;
+import com.dotran.oms.inventory.application.dto.StockMovementPage;
+import com.dotran.oms.inventory.application.usecase.inventory.AdjustStockUseCase;
+import com.dotran.oms.inventory.application.usecase.inventory.CreateInventoryUseCase;
+import com.dotran.oms.inventory.application.usecase.inventory.LoadInventoryUseCase;
+import com.dotran.oms.inventory.application.usecase.movement.GetStockMovementsUseCase;
+import com.dotran.oms.inventory.common.mapper.InternalIdMapperImpl;
+import com.dotran.oms.inventory.domain.exception.InventoryNotFoundException;
+import com.dotran.oms.inventory.infrastructure.rest.exception.InventoryExceptionHandler;
+import com.dotran.oms.inventory.infrastructure.rest.mapper.InventoryRestMapperImpl;
+import com.dotran.oms.inventory.infrastructure.rest.mapper.StockMovementRestMapperImpl;
+import com.dotran.oms.inventory.infrastructure.security.SecurityConfig;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
+import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.context.annotation.ComponentScan;
+import org.springframework.context.annotation.FilterType;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.test.web.servlet.request.RequestPostProcessor;
+import org.springframework.web.method.HandlerMethod;
+import org.springframework.web.servlet.mvc.method.RequestMappingInfo;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.request;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * Every handler of the service has a decided access (a new one fails here until it is decided), and what a caller gets:
+ * 401, 403, 404 and 400 bodies. The use cases are mocked: that each of them checks the store is proven by their own tests
+ * and StockAccessIT. Never the whole application: its Kafka and SQS listeners would take the local stack's messages.
+ * {@code jwt()} bypasses the decoder, so issuer, audience and expiry are oms-core's tests.
+ */
+@WebMvcTest(properties = {
+        "oms.security.issuer-uri=http://idp.test/realms/oms",
+        "oms.security.jwk-set-uri=http://idp.test/realms/oms/certs"
+}, includeFilters = @ComponentScan.Filter(type = FilterType.REGEX, pattern = "com\\.dotran\\.oms\\.inventory\\.infrastructure\\.rest\\..*Controller"))
+@Import({SecurityConfig.class, InventoryExceptionHandler.class, GlobalExceptionHandler.class, InventoryRestMapperImpl.class,
+        StockMovementRestMapperImpl.class, InternalIdMapperImpl.class, MdcProperties.class, RequestLoggingProperties.class})
+@ExtendWith(OutputCaptureExtension.class)
+@DisplayName("Endpoint access matrix")
+class EndpointAccessMatrixTest {
+
+    enum Access {
+        /** A user token, then StockAccessGuard. */
+        MEMBER,
+        /** The storefront's read, no token (BR-USR-05). */
+        ANONYMOUS,
+        /** Other services; OPEN until they authenticate (open question 65). */
+        INTERNAL
+    }
+
+    private static final String STORE = "/v1/inventory/merchants/{merchantId}/stores/{storeId}";
+    private static final Map<String, Access> EXPECTED = new TreeMap<>(Map.of(
+            "GET " + STORE + "/inventories/{inventoryId}", Access.MEMBER,
+            "GET " + STORE + "/products/{productId}/inventories", Access.MEMBER,
+            "GET " + STORE + "/inventories/{inventoryId}/stock-movements", Access.MEMBER,
+            "POST " + STORE + "/inventories/{inventoryId}/stock-adjustments", Access.MEMBER,
+            "POST /v1/inventory/inventories/{inventoryId}", Access.MEMBER,
+            "GET /v1/inventory/inventories/stock-movements/{inventoryId}", Access.MEMBER,
+            "GET /v1/inventory/inventories/products/{productId}", Access.ANONYMOUS,
+            "POST /internal/v1/inventory/inventories", Access.INTERNAL));
+
+    private static final UserId ACTOR = UserId.of("kc-lan");
+
+    private final UUID merchant = UUID.randomUUID();
+    private final UUID store = UUID.randomUUID();
+    private final UUID inventory = UUID.randomUUID();
+    private final String storePath = "/v1/inventory/merchants/" + merchant + "/stores/" + store;
+    private final String adjustPath = storePath + "/inventories/" + inventory + "/stock-adjustments";
+    private final String movementsPath = storePath + "/inventories/" + inventory + "/stock-movements";
+    private final String oldAdjustPath = "/v1/inventory/inventories/" + inventory;
+    private final String oldMovementsPath = "/v1/inventory/inventories/stock-movements/" + inventory;
+
+    @Autowired private MockMvc mvc;
+    @Autowired @Qualifier("requestMappingHandlerMapping") private RequestMappingHandlerMapping mappings;
+    @MockBean private AdjustStockUseCase adjust;
+    @MockBean private LoadInventoryUseCase load;
+    @MockBean private GetStockMovementsUseCase movements;
+    @MockBean private CreateInventoryUseCase create;
+
+    private static RequestPostProcessor lan() {
+        return jwt().jwt(token -> token.subject(ACTOR.getValue()).audience(List.of("oms-api")));
+    }
+
+    private static MockHttpServletRequestBuilder json(String path, String body) {
+        return post(path).contentType(MediaType.APPLICATION_JSON).content(body);
+    }
+
+    /** The body of both adjust paths; the new one ignores the merchant and store. */
+    private String body(String quantity, String extra) {
+        return "{\"merchantId\":\"" + merchant + "\",\"storeId\":\"" + store + "\",\"movementType\":\"RECEIVE\",\"quantity\":"
+                + quantity + extra + "}";
+    }
+
+    @BeforeEach
+    void answers() {
+        when(adjust.adjust(any())).thenReturn(InventoryDetailDto.builder().id(inventory).quantity(15L).reservedQuantity(0L)
+                .availableQuantity(15L).build());
+    }
+
+    @Test
+    @DisplayName("every handler of the application's controllers has exactly one decided access")
+    void everyHandlerHasAnAccess() {
+        TreeSet<String> actual = new TreeSet<>();
+        for (Map.Entry<RequestMappingInfo, HandlerMethod> e : mappings.getHandlerMethods().entrySet()) {
+            if (!e.getValue().getBeanType().getPackageName().startsWith("com.dotran.oms.inventory")) {
+                continue;
+            }
+            for (var method : e.getKey().getMethodsCondition().getMethods()) {
+                for (String pattern : e.getKey().getPatternValues()) {
+                    actual.add(method + " " + pattern);
+                }
+            }
+        }
+        assertThat(actual).containsExactlyInAnyOrderElementsOf(EXPECTED.keySet());
+    }
+
+    @Test
+    @DisplayName("without a token: MEMBER 401 and no use case called; ANONYMOUS and INTERNAL pass the chain")
+    void withoutToken() throws Exception {
+        for (Map.Entry<String, Access> e : EXPECTED.entrySet()) {
+            String[] parts = e.getKey().split(" ", 2);
+            String path = parts[1].replaceAll("\\{[^}]+}", UUID.randomUUID().toString());
+            int status = mvc.perform(request(HttpMethod.valueOf(parts[0]), path)).andReturn().getResponse().getStatus();
+            if (e.getValue() == Access.MEMBER) {
+                assertThat(status).as(e.getKey()).isEqualTo(401);
+            } else {
+                assertThat(status).as(e.getKey()).isNotIn(401, 403);
+            }
+        }
+        verifyNoInteractions(adjust, movements);
+        verify(load).loadByProductId(any()); // the anonymous read, and nothing else
+        org.mockito.Mockito.verifyNoMoreInteractions(load);
+    }
+
+    @Test
+    @DisplayName("removed: GET of an inventory by id alone is 401 without a token and 405 with one; actuator is closed on this port")
+    void removedAndActuator() throws Exception {
+        mvc.perform(get(oldAdjustPath)).andExpect(status().isUnauthorized());
+        mvc.perform(get(oldAdjustPath).with(lan())).andExpect(status().isMethodNotAllowed());
+        mvc.perform(get("/actuator/health")).andExpect(status().isUnauthorized());
+        verifyNoInteractions(load);
+    }
+
+    @Test
+    @DisplayName("both adjust paths pass the token's user, the merchant, the store and whole units to the use case")
+    void adjustPassesTheActor() throws Exception {
+        mvc.perform(json(adjustPath, body("15", "")).with(lan())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.quantity").value(15));
+        mvc.perform(json(oldAdjustPath, body("15", "")).with(lan())).andExpect(status().isOk());
+
+        ArgumentCaptor<AdjustStockCmd> cmd = ArgumentCaptor.forClass(AdjustStockCmd.class);
+        verify(adjust, org.mockito.Mockito.times(2)).adjust(cmd.capture());
+        assertThat(cmd.getAllValues()).allSatisfy(c -> {
+            assertThat(c.getActor()).isEqualTo(ACTOR);
+            assertThat(c.getMerchantId()).isEqualTo(MerchantId.of(merchant));
+            assertThat(c.getStoreId()).isEqualTo(StoreId.of(store));
+            assertThat(c.getQuantity()).isEqualTo(15L);
+        });
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"null", "0", "-1", "2.7", "18446744073709551621", "1e400", "1e2147483647"})
+    @DisplayName("a quantity that is not a positive whole number in range is 400 on both paths, and nothing is adjusted")
+    void badQuantities(String quantity) throws Exception {
+        for (String path : new String[]{adjustPath, oldAdjustPath}) {
+            mvc.perform(json(path, body(quantity, "")).with(lan())).andExpect(status().isBadRequest());
+        }
+        verifyNoInteractions(adjust);
+    }
+
+    @Test
+    @DisplayName("a text longer than its column or with a NUL character is 400 on both paths and never logged; the column's width passes")
+    void badTexts(CapturedOutput output) throws Exception {
+        for (String path : new String[]{adjustPath, oldAdjustPath}) {
+            for (String extra : new String[]{",\"reason\":\"PRIVATE-NOTE" + "x".repeat(256) + "\"", ",\"reason\":\"PRIVATE-NOTE\\u0000b\"",
+                    ",\"referenceType\":\"PRIVATE-NOTE" + "x".repeat(51) + "\"", ",\"referenceType\":\"\\u0000\""}) {
+                mvc.perform(json(path, body("1", extra)).with(lan())).andExpect(status().isBadRequest())
+                        .andExpect(jsonPath("$.error").value("Validation failed")).andExpect(jsonPath("$.errors.length()").value(1))
+                        .andExpect(content().string(not(containsString("PRIVATE-NOTE"))));
+            }
+        }
+        verifyNoInteractions(adjust);
+        assertThat(output.getAll()).contains("Validation failed: 1 field error(s)").doesNotContain("PRIVATE-NOTE");
+        mvc.perform(json(adjustPath, body("1", ",\"reason\":\"" + "x".repeat(254) + "\\n\"")).with(lan())).andExpect(status().isOk());
+    }
+
+    @Test
+    @DisplayName("refused: 404 with one message and one INFO line, no stack trace; wrong role 403 FORBIDDEN")
+    void refusals(CapturedOutput output) throws Exception {
+        when(load.loadInStore(any(), any(), any(), any())).thenThrow(new InventoryNotFoundException());
+        when(movements.getStockMovements(any(), any())).thenThrow(new InventoryNotFoundException());
+        for (String path : new String[]{storePath + "/inventories/" + inventory, oldMovementsPath}) {
+            mvc.perform(get(path).with(lan())).andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.error").value("Inventory not found")).andExpect(jsonPath("$.status").value(404));
+        }
+        when(adjust.adjust(any())).thenThrow(new ForbiddenException());
+        mvc.perform(json(adjustPath, body("1", "")).with(lan())).andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+
+        assertThat(output.getAll()).contains("Not found: Inventory not found").doesNotContain("\tat com.dotran.oms.inventory")
+                .doesNotContain("ERROR");
+    }
+
+    @Test
+    @DisplayName("the movements page: defaults, cursor round trip, {items, nextCursor}; the old path is still a bare array")
+    void movementPages() throws Exception {
+        StockMovementCursor cursor = new StockMovementCursor(Instant.parse("2026-12-24T08:00:00.123456Z"), 240);
+        when(movements.page(any())).thenReturn(new StockMovementPage(
+                List.of(StockMovementDto.builder().id(240L).quantity(5L).build()), cursor));
+        String response = mvc.perform(get(movementsPath).with(lan())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[0].id").value(240)).andReturn().getResponse().getContentAsString();
+        String next = com.jayway.jsonpath.JsonPath.read(response, "$.nextCursor");
+        mvc.perform(get(movementsPath).queryParam("pageSize", "50").queryParam("after", next).with(lan())).andExpect(status().isOk());
+
+        ArgumentCaptor<ListStockMovementsCmd> cmd = ArgumentCaptor.forClass(ListStockMovementsCmd.class);
+        verify(movements, org.mockito.Mockito.times(2)).page(cmd.capture());
+        assertThat(cmd.getAllValues().get(0).pageSize()).isEqualTo(20);
+        assertThat(cmd.getAllValues().get(0).after()).isNull();
+        assertThat(cmd.getAllValues().get(0).actor()).isEqualTo(ACTOR);
+        assertThat(cmd.getAllValues().get(1).pageSize()).isEqualTo(50);
+        assertThat(cmd.getAllValues().get(1).after()).isEqualTo(cursor);
+
+        when(movements.getStockMovements(any(), any())).thenReturn(List.of(StockMovementDto.builder().id(1L).build()));
+        mvc.perform(get(oldMovementsPath).with(lan())).andExpect(status().isOk()).andExpect(jsonPath("$[0].id").value(1));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"pageSize=0", "pageSize=51", "pageSize=abc-secret", "pageSize=", "after=abc-secret", "after="})
+    @DisplayName("a bad page size or cursor is 400 and the value is not repeated")
+    void badPaging(String query) throws Exception {
+        String[] parts = query.split("=", 2);
+        mvc.perform(get(movementsPath).queryParam(parts[0], parts[1]).with(lan())).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400)).andExpect(content().string(not(containsString("abc-secret"))));
+        verifyNoInteractions(movements);
+    }
+}

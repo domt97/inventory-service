@@ -72,6 +72,20 @@ aws:
     queues:
       reservation-expire: ${AWS_SQS_RESERVATION_EXPIRE_QUEUE:localdev-reservation-expire-queue}
 
+oms:
+  # Access tokens (ADR 0008, oms-core OmsSecurity, SecurityConfig). /v1 needs a user token except the anonymous-paths, and
+  # StockAccessGuard decides the store; /internal is OPEN until the services authenticate to each other (a WARN at startup).
+  security:
+    # No defaults: a missing setting fails the startup (localdev sets the local Keycloak in application-localdev.yaml).
+    issuer-uri: ${OMS_SECURITY_ISSUER_URI}
+    jwk-set-uri: ${OMS_SECURITY_JWK_SET_URI}
+    v1-mode: ENFORCE
+    internal-mode: OPEN
+    # The storefront's availability read (BR-USR-05), until the public catalog exists: exactly the inventory path that
+    # oms-gateway opens without a session, so change both together. It checks no membership: never widen the pattern.
+    anonymous-paths:
+      - GET /v1/inventory/inventories/products/*
+
 app:
   kafka:
     # Replication factor of the dead-letter topics (ProductCreated.DLT, ProductUpdated.DLT, ReserveStock.DLT,

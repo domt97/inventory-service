@@ -1,5 +1,6 @@
 package com.dotran.oms.inventory.infrastructure.rest.api;
 
+import com.dotran.oms.core.domain.id.UserId;
 import com.dotran.oms.inventory.application.dto.StockMovementDto;
 import com.dotran.oms.inventory.application.usecase.movement.GetStockMovementsUseCase;
 import com.dotran.oms.inventory.infrastructure.rest.dto.response.StockMovementResponse;
@@ -22,6 +23,8 @@ import static org.mockito.Mockito.*;
 @DisplayName("StockMovementController")
 class StockMovementControllerTest {
 
+    private static final UserId ACTOR = UserId.of("kc-lan");
+
     @Mock
     private GetStockMovementsUseCase getStockMovementsUseCase;
 
@@ -32,20 +35,20 @@ class StockMovementControllerTest {
     private StockMovementController controller;
 
     @Test
-    @DisplayName("getAllProductInventory — wraps UUID into InventoryId, calls use case, maps result")
+    @DisplayName("getStockMovements — wraps UUID into InventoryId, calls use case, maps result")
     void shouldGetStockMovements() {
         UUID inventoryUUID = UUID.randomUUID();
         StockMovementDto dto = mock(StockMovementDto.class);
         StockMovementResponse response = mock(StockMovementResponse.class);
 
-        when(getStockMovementsUseCase.getStockMovements(InventoryId.of(inventoryUUID))).thenReturn(List.of(dto));
+        when(getStockMovementsUseCase.getStockMovements(ACTOR, InventoryId.of(inventoryUUID))).thenReturn(List.of(dto));
         when(stockMovementRestMapper.toStockMovementResponseList(List.of(dto))).thenReturn(List.of(response));
 
-        List<StockMovementResponse> result = controller.getAllProductInventory(inventoryUUID);
+        List<StockMovementResponse> result = controller.getStockMovements(ACTOR, inventoryUUID);
 
         assertEquals(1, result.size());
         assertSame(response, result.get(0));
-        verify(getStockMovementsUseCase).getStockMovements(InventoryId.of(inventoryUUID));
+        verify(getStockMovementsUseCase).getStockMovements(ACTOR, InventoryId.of(inventoryUUID));
     }
 
     @Test
@@ -53,10 +56,10 @@ class StockMovementControllerTest {
     void shouldReturnEmptyWhenNoMovements() {
         UUID inventoryUUID = UUID.randomUUID();
 
-        when(getStockMovementsUseCase.getStockMovements(InventoryId.of(inventoryUUID))).thenReturn(List.of());
+        when(getStockMovementsUseCase.getStockMovements(ACTOR, InventoryId.of(inventoryUUID))).thenReturn(List.of());
         when(stockMovementRestMapper.toStockMovementResponseList(List.of())).thenReturn(List.of());
 
-        List<StockMovementResponse> result = controller.getAllProductInventory(inventoryUUID);
+        List<StockMovementResponse> result = controller.getStockMovements(ACTOR, inventoryUUID);
 
         assertTrue(result.isEmpty());
     }

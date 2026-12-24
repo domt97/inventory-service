@@ -106,6 +106,8 @@ class StockCommandsIT extends PostgresIT {
         assertThat(header(order)).isEqualTo("CANCELLED");
         assertThat(jdbc.queryForObject("SELECT restock FROM stock_reservation_orders WHERE order_id = ?",
                 Boolean.class, order)).isTrue();
+        // BR-USR-07: only a manual adjustment has an actor.
+        assertThat(count("SELECT count(*) FROM stock_movements WHERE actor_user_id IS NOT NULL")).isZero();
     }
 
     @Test
@@ -204,6 +206,8 @@ class StockCommandsIT extends PostgresIT {
                 .containsExactly(ReservationStatus.EXPIRED);
         assertThat(movements("RESERVE_RELEASE")).isZero();
         assertThat(quantity(skuA)).isEqualTo(10);
+        // BR-USR-07: only a manual adjustment has an actor.
+        assertThat(count("SELECT count(*) FROM stock_movements WHERE actor_user_id IS NOT NULL")).isZero();
     }
 
     @Test

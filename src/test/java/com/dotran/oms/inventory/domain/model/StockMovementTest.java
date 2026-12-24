@@ -1,5 +1,6 @@
 package com.dotran.oms.inventory.domain.model;
 
+import com.dotran.oms.core.domain.id.UserId;
 import com.dotran.oms.inventory.domain.enums.InventoryStatus;
 import com.dotran.oms.inventory.domain.enums.StockMovementType;
 import com.dotran.oms.core.domain.id.InventoryId;
@@ -41,18 +42,19 @@ class StockMovementTest {
     @DisplayName("newInstance copies merchant, store and inventory context from inventory")
     void shouldCopyContextFromInventory() {
         StockMovement movement = StockMovement.newInstance(
-                inventory, StockMovementType.ADJUSTMENT_IN, 50L, "ORDER", null, "Test reason");
+                inventory, StockMovementType.ADJUSTMENT_IN, 50L, "ORDER", null, "Test reason", UserId.of("kc-lan"));
 
         assertEquals(inventory.getMerchantId(), movement.getMerchantId());
         assertEquals(inventory.getStoreId(), movement.getStoreId());
         assertEquals(inventory.getId(), movement.getInventoryId());
+        assertEquals(UserId.of("kc-lan"), movement.getActorUserId());
     }
 
     @Test
     @DisplayName("newInstance sets movement type, quantity and reason")
     void shouldSetMovementFields() {
         StockMovement movement = StockMovement.newInstance(
-                inventory, StockMovementType.SALE, 30L, "ORDER", null, "sale reason");
+                inventory, StockMovementType.SALE, 30L, "ORDER", null, "sale reason", null);
 
         assertEquals(StockMovementType.SALE, movement.getType());
         assertEquals(30L, movement.getQuantity());
@@ -64,7 +66,7 @@ class StockMovementTest {
     @DisplayName("newInstance sets createdAt timestamp")
     void shouldSetCreatedAt() {
         StockMovement movement = StockMovement.newInstance(
-                inventory, StockMovementType.RECEIVE, 10L, null, null, null);
+                inventory, StockMovementType.RECEIVE, 10L, null, null, null, null);
 
         assertNotNull(movement.getCreatedAt());
     }

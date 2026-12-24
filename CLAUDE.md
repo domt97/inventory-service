@@ -17,7 +17,7 @@ Consumes `ProductCreated` and `ProductUpdated` (Kafka, through `SyncProductInven
 ADR 0006 `ReserveStock`, `ConfirmStockReservation`, `ReleaseStockReservation` (Kafka, sent by order-service's outbox
 through `order-outbox-cdc`; consumers `ReserveStockConsumer`, `ConfirmStockReservationConsumer`, `ReleaseStockReservationConsumer`) and a
 reservation-expire tick (EventBridge → SQS, every minute). Also `MerchantMemberChanged` (stores-service's memberships, ADR 0008)
-into `merchant_member_access`, a local copy that is **not used yet** (*Member access projection*).
+into `merchant_member_access`, a local copy that decides who may read and change a store's stock (*Who may do what*).
 Failed Kafka records go to `<topic>.DLT` (`KafkaErrorHandlingConfig`).
 Publishes the stock replies of ADR 0006 (`StockReserved`, `StockReservationRejected`, `StockReservationConfirmed`,
 `StockReservationConfirmationFailed`, `StockReservationReleased`, `StockReservationExpired`) through `outbox_events`;
@@ -29,16 +29,49 @@ heartbeat table `debezium_heartbeat`).
 | Layer | Package | Contains |
 |-------|---------|----------|
 | Domain (no Spring) | `domain/model` | `Inventory` (aggregate), `StockReservation` (aggregate), `StockReservationOrder` (order header, + `ReservationRejection`), `StockMovement` (audit entity) |
-| | `domain/enums`, `exception` | `ReservationStatus`, `StockMovementType`, `InventoryStatus`, `ProductStatus`, `ProductSkuStatus`, `OrderReservationStatus`, `LineRejectionReason`, `OrderRejectionReason`, `MemberRole`; `InsufficientStockException`, `InvalidQuantityException`, `InvalidReservation*`, `InvalidCatalogEventException`, `CatalogOwnershipMismatchException`, `InventoryNotOrderableException`, `InvalidMovementTypeException`, `InvalidStockCommandException`, `StockCommandOwnershipMismatchException`, `InvalidMemberSnapshotException`, `MemberSnapshotMismatchException` |
+| | `domain/enums`, `exception` | `ReservationStatus`, `StockMovementType`, `InventoryStatus`, `ProductStatus`, `ProductSkuStatus`, `OrderReservationStatus`, `LineRejectionReason`, `OrderRejectionReason`, `MemberRole`; `InsufficientStockException`, `InvalidQuantityException`, `InvalidReservation*`, `InvalidCatalogEventException`, `CatalogOwnershipMismatchException`, `InventoryNotOrderableException`, `InvalidMovementTypeException`, `InvalidStockCommandException`, `StockCommandOwnershipMismatchException`, `InvalidMemberSnapshotException`, `MemberSnapshotMismatchException`, `InventoryNotFoundException` |
 | Application | `application/usecase/{inventory,reservation,movement,access}` | Inbound ports `XxxUseCase` |
-| | `application/service` | `@UseCase` implementations (flat package), `@Transactional` here |
+| | `application/service` | `@UseCase` implementations (flat package), `@Transactional` here; `service/access/StockAccessGuard` |
 | | `application/command`, `dto`, `repository`, `jobs` | `XxxCmd`, `XxxDto`, outbound ports |
 | | `application/event` | `StockReply` (reply payloads, plain values only), `OutboxMessage`, `StockReplyFactory` |
-| | `application/metrics` | `MemberProjectionMetrics` (outbound port; Micrometer adapter in `infrastructure/metrics`) |
+| | `application/metrics` | `MemberProjectionMetrics`, `StockAccessMetrics` (outbound ports; Micrometer adapters in `infrastructure/metrics`) |
 | | `application/config` | `@ConfigurationProperties` used by use cases (`ReservationExpiryProperties`, `ReservationProperties`) |
-| Infrastructure | `infrastructure/rest/{api,internal,dto,mapper,exception}` | Public controllers under `/v1/inventory/inventories`; internal controller under `/internal/v1/inventory/inventories` (`@Hidden`); `InventoryExceptionHandler` |
+| Infrastructure | `infrastructure/rest/{api,internal,dto,mapper,exception}` | `StoreInventoryController` under `/v1/inventory/merchants/{merchantId}/stores/{storeId}`; `InventoryController` and `StockMovementController` (the old paths and the storefront read) under `/v1/inventory/inventories`; internal controller under `/internal/v1/inventory/inventories` (`@Hidden`); `InventoryExceptionHandler` |
+| | `infrastructure/security` | `SecurityConfig` (oms-core `OmsSecurity`), `ManagementPortRequestMatcher`, `MicrometerSecurityDenialListener` |
 | | `infrastructure/persistence/{entity,jpa}` | Adapters, entities, `SpringDataXxxRepository` (native SQL for stock updates) |
 | | `infrastructure/message` (+ `dto`) | Kafka/SQS consumers = anti-corruption layer; external event and command DTOs live here, never in `domain`; `StockCommandMapping` (shared mapping of the stock commands) |
+
+## Who may do what (ADR 0008, BR-USR-06)
+
+- **Spring Security** through oms-core (`SecurityConfig`, `oms.security` in `application.yaml`): `/v1` **ENFORCE** (401 without a
+  valid token) except one anonymous path, the storefront's `GET /v1/inventory/inventories/products/*` (the same one oms-gateway
+  opens: change both together); `/internal` OPEN (workspace open question 65); every other path denied (Swagger only with
+  `oms.security.public-docs`, localdev; actuator only on the management port). The issuer and key URLs have no default outside
+  `localdev`: without them the service does not start. `@CurrentUser UserId` in controllers.
+
+  | Path | Who |
+  |---|---|
+  | `GET …/merchants/{merchantId}/stores/{storeId}/inventories/{inventoryId}`, `…/products/{productId}/inventories`, `…/inventories/{inventoryId}/stock-movements` | OWNER, or a MANAGER or STAFF holding the store (`requireReader`) |
+  | `POST …/merchants/{merchantId}/stores/{storeId}/inventories/{inventoryId}/stock-adjustments` | OWNER, or a MANAGER holding the store (`requireEditor`) |
+  | old `POST /v1/inventory/inventories/{inventoryId}` (merchant and store from the body), old `GET /v1/inventory/inventories/stock-movements/{inventoryId}` (from the row) | the same two rules; deprecated, removed once oms-web has moved (workspace `architecture/plans/store-staff-auth.md` step 13) |
+
+- **Every seller use case calls `StockAccessGuard` first.** Answers: 401 → request shape 400 → not a member or store not held 404 →
+  STAFF adjusting 403 (also for an unknown inventory: it does not say whether the id exists) → no such row in this store 404 →
+  the domain's own 400 or 409. Every 404 is "Inventory not found". The old movements path has to read the row before the guard,
+  and answers a refused caller exactly as an unknown id.
+- **A rejected body is never logged**: `InventoryExceptionHandler` logs the number of field errors only, because oms-core's line
+  prints the value, here a seller's free text.
+- **The guard lets an OWNER pass for any store id**: it does not know which store is whose. So every query behind it filters by
+  merchant **and** store (`getByIdAndMerchantAndStore`, `getByMerchantStoreAndProduct`, `page`). A query by id alone would let
+  any OWNER read or change another merchant's stock.
+- The guard takes **no lock**: a removal counts once its snapshot is applied, and an adjust already past the guard still commits.
+- It ignores the merchant's status (Q35 is open).
+- **Who adjusted** is stored in `stock_movements.actor_user_id` (BR-USR-07), NULL for reservation movements and for rows older
+  than the access check. No endpoint returns it.
+- **The movement page** is ordered by `(created_at, id)`, newest first, `pageSize` 1..50 (default 20), opaque `after`, index
+  `idx_stock_movement_inventory_created` (V8). Never page by id: `stock_movements_seq` hands each connection its own block of 20
+  ids, so ids do not follow time.
+- **No idempotency key on an adjust yet**: a retry after a lost answer applies it twice (workspace open question 84).
 
 ## Stock invariants — read before touching stock
 
@@ -154,8 +187,7 @@ heartbeat table `debezium_heartbeat`).
 
 ## Member access projection (`merchant_member_access`, ADR 0008)
 
-**Nothing reads it yet**: no REST call checks who is calling until the next step (workspace
-`architecture/plans/store-staff-auth.md` §12, step 11). The same goes for `stock_movements.actor_user_id` (V7): always NULL.
+The access checks read it (*Who may do what*), through one query: `MemberAccessPersistenceAdapter.ACTIVE_ROLE`.
 
 - `MerchantMemberChangedConsumer` (group `inventory-merchant-member-changed`, 5 records per poll, 1 thread) →
   `MerchantMemberMapping` (checks JSON types itself, no coercion; the record key must be the member id) →
@@ -170,26 +202,32 @@ heartbeat table `debezium_heartbeat`).
 - **A timeout or deadlock on this topic is retried without limit** (`MemberFailureKind.TRANSIENT`, by SQL state), unlike on
   every other topic: a dead-lettered removal would leave the access open. While a record waits, so do this instance's other
   member updates.
-- **The member's user id is never logged**, nor put in the MDC or an exception. That is why the consumer replaces a JSON error
+- **The projection never logs a member's user id**, nor puts it in the MDC or an exception. (On REST, oms-core's
+  `UserIdMdcFilter` puts the caller's own id on the request's log lines, which BR-USR-07 allows.) That is why the consumer replaces a JSON error
   (Jackson quotes the payload) without a cause, the pool sets `logServerErrorDetail=false` (no row values in **any** database
   error of this service; the constraint name stays) and `kafkaProducerListener` does not print a record whose send fails.
   `MemberSnapshotLogLeakTest` guards it, and `MemberProjectionSqlIT` the constraint error. Flyway has its own connection, without that setting: a migration that touches member
   data must not be able to fail with row values.
-- `MERCHANT_MEMBERS_ENABLED=false` freezes the copy (a WARN at startup says so). Never turn it off once access is checked
-  against it: removed members would keep their access.
+- `MERCHANT_MEMBERS_ENABLED=false` freezes the copy (a WARN at startup says so). **Never turn it off in a running environment**:
+  removed members keep their access and new ones get none.
 - Poll sizing: 5 × (20 s pool wait + 5 s transaction) + 60 s backoff = 185 s < 300 s.
 
 ## Health, metrics and alerts
 
-Actuator exposes `health` and `metrics` on port 9058 only (`management.server.port`); nothing of it exists on 8058. It has **no
-authentication**: keep the port off the public network (the gateway never routes `/actuator`). With the database down, health
+Actuator exposes `health` and `metrics` on port 9058 only (`management.server.port`); every other path there, and all of actuator on
+8058, is 401. Exposing another endpoint needs both `application.yaml` and `SecurityConfig`. These two have **no authentication**: keep the port off the public network (the gateway never routes `/actuator`). With the database down, health
 answers DOWN after up to 20 s (the pool's connection wait): give a probe a longer timeout and never restart the service on it.
 
-| Metric (`inventory.access.projection.*`) | Counts | Alert (no backend yet, workspace open question 70) |
+| Metric | Counts | Alert (no backend yet, workspace open question 70) |
 |---|---|---|
-| `applied`, `skipped` | snapshots stored; already stored or older | – |
-| `failed{kind}` | every failed attempt; `CONNECTION`, `TRANSIENT` or `OTHER` | rising for 5 min: member updates are waiting, a removed member keeps access |
-| `dead_lettered` | records sent to `MerchantMemberChanged.DLT` | any: that member's row is out of date until it is published again |
+| `inventory.access.projection.applied`, `…skipped` | snapshots stored; already stored or older | – |
+| `inventory.access.projection.failed{kind}` | every failed attempt; `CONNECTION`, `TRANSIENT` or `OTHER` | rising for 5 min: member updates are waiting, a removed member keeps access |
+| `inventory.access.projection.dead_lettered` | records sent to `MerchantMemberChanged.DLT` | any: that member's row is out of date until it is published again |
+| `inventory.access.denied{reason}` | the access checks: `NOT_FOUND` (not a member, or store not held), `FORBIDDEN` (STAFF adjusting) | a sudden rise |
+| `inventory.security.denied{reason}` | the security chains: no token, invalid token, signing keys unavailable | any `KEYS_UNAVAILABLE`; a rise of the others |
+| `security.jwks.fetch.failures` | gauge: failed fetches of the signing keys in a row | > 0 for 5 min |
+
+`inventory.access.denied` does not count an OWNER naming another merchant's store: the guard passes and the query finds nothing.
 
 Also alert on the lag of group `inventory-merchant-member-changed` (> 60 s).
 
@@ -217,26 +255,29 @@ Also alert on the lag of group `inventory-merchant-member-changed` (> 60 s).
 ## Adding a use case — checklist
 
 1. **Domain**: rule in the aggregate method; throw a domain exception.
-2. **Port + command**: `application/usecase/<area>/XxxUseCase`, `application/command/XxxCmd` (carry `MerchantId`, `StoreId`).
-3. **Service**: `application/service/XxxService` with `@UseCase` + `@Transactional`. Stock changes through a guarded repository method (see invariants).
-4. **Audit**: write a `StockMovement` with the right `StockMovementType`, `reference_type` and `reference_id` for every quantity change.
-5. **Entry point**: REST controller or a consumer in `infrastructure/message`. Consumers map the external DTO to a command and must be **idempotent** (Kafka delivery is at-least-once).
+2. **Port + command**: `application/usecase/<area>/XxxUseCase`, `application/command/XxxCmd` (carry `MerchantId`, `StoreId` and, for a seller endpoint, `UserId actor`).
+3. **Service**: `application/service/XxxService` with `@UseCase` + `@Transactional`. **A seller use case calls `StockAccessGuard` as its first statement**, and its queries filter by merchant and store. Stock changes through a guarded repository method (see invariants).
+4. **Audit**: write a `StockMovement` with the right `StockMovementType`, `reference_type` and `reference_id` for every quantity change, and the actor if a member made it.
+5. **Entry point**: REST controller (under `…/merchants/{merchantId}/stores/{storeId}`, `@CurrentUser UserId actor`) or a consumer in `infrastructure/message`. Consumers map the external DTO to a command and must be **idempotent** (Kafka delivery is at-least-once).
 6. **Errors**: map in `InventoryExceptionHandler` (extends `oms-core` `GlobalExceptionHandler`).
-7. **Migration**: `src/main/resources/db/migration/V<next>__<what>.sql` (latest is `V7`); every table has `merchant_id`.
+7. **Migration**: `src/main/resources/db/migration/V<next>__<what>.sql` (latest is `V8`); every table has `merchant_id`.
    Exception: `inventory.debezium_heartbeat` belongs to the connector setup (`development` repo SQL script) and has no
    `merchant_id`. It is not managed by Flyway today: do not add a migration for it while the `development` script creates
    it (moving it is open question 55 in oms-workspace). Events go through `outbox_events`; a new table that must reach
    Kafka needs a change to the connector setup in `development`.
-8. **Tests** mirroring the package: domain, service, adapter, controller/consumer.
+8. **Tests** mirroring the package: domain, service, adapter, controller/consumer. A new endpoint also goes into `EndpointAccessMatrixTest` (it fails until the endpoint has a decided access) and, for a seller endpoint, `StockAccessIT`.
 
 ## Tests
 
-- **Unit tests** (`src/test`): plain JUnit 5 + Mockito (`@ExtendWith(MockitoExtension.class)`), no Spring context, no DB.
-  Run: `./gradlew test`.
+- **Unit tests** (`src/test`): JUnit 5 + Mockito, no DB, most without a Spring context. `EndpointAccessMatrixTest` is a `@WebMvcTest`
+  slice with the real `SecurityConfig` and mocked use cases (`jwt()` bypasses the decoder: issuer, audience and expiry are oms-core's
+  tests); `SecurityConfigPropertiesTest` pins the committed `oms.security`. Run: `./gradlew test`.
+- **No test may start `InventoryApplication`**: its Kafka and SQS listeners default to localhost and fixed group names, so the test
+  would take the local stack's records and commit their offsets.
 - **Integration tests** (`src/integrationTest`, Gradle suite `integrationTest`, Docker needed): Testcontainers
   `postgres:16-alpine`, Flyway V1..Vn, the JPA slice with the persistence adapters and the stock command services
   (`support/PostgresIT`; no Kafka/SQS). They cover the native SQL, constraints, JSONB, `FOR UPDATE`, lock timeouts and
-  races, transaction timeouts, and the outbox as Debezium would see it in the WAL (a `test_decoding` slot, `support/WalSlot`; the container runs with `wal_level=logical`) (`StockSqlIT`, `StockCommandsIT`, `StockConcurrencyIT`, `StockCommandTransactionIT`, `OutboxSqlIT`, `StockRepliesIT`, `OutboxFailureIT`), the command consumers on the real use cases (`StockCommandConsumersIT`: JSON record in, rows and the reply in the WAL out), the real timeout exceptions against the Kafka error handler (`StockCommandErrorClassificationIT`), the membership projection (`MemberProjectionSqlIT`, `MerchantMemberChangedConsumerIT`) and the two ports (`ManagementPortIT`: a small web context on random ports, no database). Not covered by any automated test (no broker): that the listener container applies the `@KafkaListener` settings and the error handler bean, the deserializers, DLT publishing and topic creation — check by hand with `kafka-console-producer` after a change there, on a **separate** Kafka, Postgres and LocalStack: the consumer groups are literals, so a second instance on the shared local stack would take records from the running service and commit its offsets. Override the bootstrap servers, `SPRING_DATASOURCE_URL` **and** `SPRING_FLYWAY_URL`, `AWS_ENDPOINT` **and** `SPRING_CLOUD_AWS_ENDPOINT`, and both ports. Run: `./gradlew integrationTest`; CI job `Integration tests`
+  races, transaction timeouts, and the outbox as Debezium would see it in the WAL (a `test_decoding` slot, `support/WalSlot`; the container runs with `wal_level=logical`) (`StockSqlIT`, `StockCommandsIT`, `StockConcurrencyIT`, `StockCommandTransactionIT`, `OutboxSqlIT`, `StockRepliesIT`, `OutboxFailureIT`), the command consumers on the real use cases (`StockCommandConsumersIT`: JSON record in, rows and the reply in the WAL out), the real timeout exceptions against the Kafka error handler (`StockCommandErrorClassificationIT`), the membership projection (`MemberProjectionSqlIT`, `MerchantMemberChangedConsumerIT`), who may read and adjust stock (`StockAccessIT`: each role on each use case, paging, query plans, a held member row) and the two ports (`ManagementPortIT`: a small web context on random ports, no database). Not covered by any automated test (no broker): that the listener container applies the `@KafkaListener` settings and the error handler bean, the deserializers, DLT publishing and topic creation — check by hand with `kafka-console-producer` after a change there, on a **separate** Kafka, Postgres and LocalStack: the consumer groups are literals, so a second instance on the shared local stack would take records from the running service and commit its offsets. Override the bootstrap servers, `SPRING_DATASOURCE_URL` **and** `SPRING_FLYWAY_URL`, `AWS_ENDPOINT` **and** `SPRING_CLOUD_AWS_ENDPOINT`, and both ports. Run: `./gradlew integrationTest`; CI job `Integration tests`
   (not a required check yet). Any change to native SQL or locking needs an IT here.
 
 ## Git workflow
@@ -252,7 +293,8 @@ change: merge it into oms-core `master` with its `version` bumped (published aut
 `gpr.user`/`gpr.key` (classic token, `read:packages`) in `~/.gradle/gradle.properties`. Never merge an `-rc` pin (`core-pin` check).
 Infra from the `development` repo (Postgres, Kafka, LocalStack with SQS queue + EventBridge rule via Terraform).
 `./gradlew bootRun --args='--spring.profiles.active=localdev'` → Swagger at `http://localhost:8058/swagger-ui.html`,
-health at `http://localhost:9058/actuator/health`.
+health at `http://localhost:9058/actuator/health`. The profile points at the local Keycloak (port 8180) and opens the API docs; anywhere
+else `OMS_SECURITY_ISSUER_URI` and `OMS_SECURITY_JWK_SET_URI` are required.
 Profile `core` is always included (`spring.profiles.include` in `application.yaml`): the springdoc and AWS client settings
 (`aws.region`, `endpoint`, `access-key`, `secret-key`) come from oms-core's `application-core.yaml`, so the OpenAPI JSON is at
 `/api-docs`. A profile file wins over `application.yaml`: override those values with an environment variable or in
@@ -265,5 +307,5 @@ Profile `core` is always included (`spring.profiles.include` in `application.yam
 - The internal `POST /internal/v1/inventory/inventories` (`CreateInventoryService`, kept for support, no caller today) bypasses the catalog version gate and creates **INACTIVE** rows (not orderable, BR-INV-08). Such a row becomes orderable only through a later `ProductUpdated` of that product, and only if the request's `productId` owns the SKU in the catalog (otherwise the sync skips it as claimed by another product and it stays INACTIVE); `ProductCreated` (also from a DLT replay) never changes an existing row, so support makes it sellable by changing the product in stores-service. A row in another merchant or store makes every later event of that product go to the DLT. It inserts in request order (not sorted by SKU), so it can deadlock with the sync; Postgres aborts one side and the sync is retried. Stock can still be adjusted on an INACTIVE row (BR-INV-10).
 - Replies are published only while the connector's slot exists: rows written before the slot was created, or while it was lost, are never published (the outbox is always empty, nothing to re-read).
 - Order headers (`stock_reservation_orders`) are never cleaned up (one row per order).
-- REST endpoints take no `merchantId` (stores-service uses `/v1/store/merchants/{merchantId}/...`); `Inventory.validateMerchantAndStore` exists but merchant scoping of the API is undecided.
+- The storefront read by product takes no merchant and returns exact quantities and `merchantId` to anyone (workspace open question 34). The old movements path returns every row, unpaged (workspace open question 52); both old seller paths go with step 13.
 - `ProductCreatedEvent` and `ProductUpdatedEvent` DTOs duplicate the producer's classes in stores-service — keep both in sync with `oms-workspace/architecture/contracts/events/*.schema.json`.

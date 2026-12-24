@@ -1,5 +1,12 @@
 package com.dotran.oms.inventory.application.service;
 
+import java.time.Instant;
+import com.dotran.oms.inventory.application.dto.StockMovementPage;
+import com.dotran.oms.inventory.application.dto.StockMovementCursor;
+import com.dotran.oms.inventory.application.command.ListStockMovementsCmd;
+import com.dotran.oms.inventory.domain.exception.InventoryNotFoundException;
+import com.dotran.oms.inventory.application.service.access.StockAccessGuard;
+import com.dotran.oms.core.domain.id.UserId;
 import com.dotran.oms.inventory.application.dto.StockMovementDto;
 import com.dotran.oms.inventory.application.mapper.StockMovementMapper;
 import com.dotran.oms.inventory.application.repository.InventoryRepository;
@@ -35,6 +42,11 @@ import static org.mockito.Mockito.*;
 @ExtendWith(MockitoExtension.class)
 @DisplayName("GetStockMovementService")
 class GetStockMovementServiceTest {
+
+    private static final UserId ACTOR = UserId.of("kc-lan");
+
+    @Mock
+    private StockAccessGuard accessGuard;
 
     @Mock
     private StockMovementRepository stockMovementRepository;
@@ -89,7 +101,7 @@ class GetStockMovementServiceTest {
         when(inventoryRepository.getById(inventoryId)).thenReturn(Optional.empty());
 
         assertThrows(NotFoundException.class,
-                () -> getStockMovementService.getStockMovements(inventoryId));
+                () -> getStockMovementService.getStockMovements(ACTOR, inventoryId));
         verifyNoInteractions(stockMovementRepository, stockMovementMapper);
     }
 
@@ -99,7 +111,7 @@ class GetStockMovementServiceTest {
         when(inventoryRepository.getById(inventoryId)).thenReturn(Optional.of(buildInventory()));
         when(stockMovementRepository.getByInventoryId(inventoryId)).thenReturn(Collections.emptyList());
 
-        List<StockMovementDto> result = getStockMovementService.getStockMovements(inventoryId);
+        List<StockMovementDto> result = getStockMovementService.getStockMovements(ACTOR, inventoryId);
 
         assertTrue(result.isEmpty());
         verifyNoInteractions(stockMovementMapper);
@@ -118,7 +130,7 @@ class GetStockMovementServiceTest {
         when(stockMovementMapper.toStockMovementDto(m1)).thenReturn(dto1);
         when(stockMovementMapper.toStockMovementDto(m2)).thenReturn(dto2);
 
-        List<StockMovementDto> result = getStockMovementService.getStockMovements(inventoryId);
+        List<StockMovementDto> result = getStockMovementService.getStockMovements(ACTOR, inventoryId);
 
         assertEquals(2, result.size());
         verify(stockMovementMapper, times(2)).toStockMovementDto(any());
@@ -130,8 +142,61 @@ class GetStockMovementServiceTest {
         when(inventoryRepository.getById(inventoryId)).thenReturn(Optional.of(buildInventory()));
         when(stockMovementRepository.getByInventoryId(inventoryId)).thenReturn(Collections.emptyList());
 
-        getStockMovementService.getStockMovements(inventoryId);
+        getStockMovementService.getStockMovements(ACTOR, inventoryId);
 
         verify(stockMovementRepository).getByInventoryId(inventoryId);
+    }
+
+    @Test
+    @DisplayName("old path: the store checked is the inventory's own; refused → no movement read, same exception as an unknown id")
+    void oldPathChecksTheRowsStore() {
+        when(inventoryRepository.getById(inventoryId)).thenReturn(Optional.of(buildInventory()));
+        doThrow(new InventoryNotFoundException()).when(accessGuard).requireReader(ACTOR, merchantId, storeId);
+
+        assertThrows(InventoryNotFoundException.class,
+                () -> getStockMovementService.getStockMovements(ACTOR, inventoryId));
+        verifyNoInteractions(stockMovementRepository, stockMovementMapper);
+    }
+
+    private ListStockMovementsCmd pageOf(int size) {
+        return new ListStockMovementsCmd(ACTOR, merchantId, storeId, inventoryId, size, null);
+    }
+
+    private StockMovement at(long id, Instant createdAt) {
+        return StockMovement.builder().id(new StockMovementId(id)).createdAt(createdAt).build();
+    }
+
+    @Test
+    @DisplayName("page: one row more than asked decides the cursor, which is the last row returned; the last page has none")
+    void pageCursor() {
+        Instant t = Instant.parse("2026-12-24T08:00:00.123456Z");
+        when(inventoryRepository.getByIdAndMerchantAndStore(inventoryId, merchantId, storeId))
+                .thenReturn(Optional.of(buildInventory()));
+        when(stockMovementRepository.page(inventoryId, merchantId, storeId, null, 3))
+                .thenReturn(List.of(at(9, t), at(4, t.minusSeconds(1)), at(7, t.minusSeconds(2))))
+                .thenReturn(List.of(at(9, t), at(4, t.minusSeconds(1))));
+        when(stockMovementMapper.toStockMovementDto(any())).thenReturn(mock(StockMovementDto.class));
+
+        StockMovementPage first = getStockMovementService.page(pageOf(2));
+        assertEquals(2, first.items().size());
+        assertEquals(new StockMovementCursor(t.minusSeconds(1), 4), first.next());
+
+        StockMovementPage last = getStockMovementService.page(pageOf(2));
+        assertEquals(2, last.items().size());
+        assertNull(last.next());
+    }
+
+    @Test
+    @DisplayName("page: refused → nothing read; not in this store → 404 and no movement read")
+    void pageRefusals() {
+        when(inventoryRepository.getByIdAndMerchantAndStore(inventoryId, merchantId, storeId)).thenReturn(Optional.empty());
+        assertThrows(InventoryNotFoundException.class, () -> getStockMovementService.page(pageOf(20)));
+        verify(accessGuard).requireReader(ACTOR, merchantId, storeId);
+        verifyNoInteractions(stockMovementRepository);
+
+        reset(inventoryRepository);
+        doThrow(new InventoryNotFoundException()).when(accessGuard).requireReader(ACTOR, merchantId, storeId);
+        assertThrows(InventoryNotFoundException.class, () -> getStockMovementService.page(pageOf(20)));
+        verifyNoInteractions(inventoryRepository, stockMovementRepository);
     }
 }

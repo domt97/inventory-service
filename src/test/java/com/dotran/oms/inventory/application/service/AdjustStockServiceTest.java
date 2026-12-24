@@ -1,5 +1,10 @@
 package com.dotran.oms.inventory.application.service;
 
+import org.mockito.ArgumentCaptor;
+import com.dotran.oms.inventory.domain.exception.InventoryNotFoundException;
+import com.dotran.oms.inventory.application.service.access.StockAccessGuard;
+import com.dotran.oms.core.exception.ForbiddenException;
+import com.dotran.oms.core.domain.id.UserId;
 import com.dotran.oms.inventory.application.command.AdjustStockCmd;
 import com.dotran.oms.inventory.application.dto.InventoryDetailDto;
 import com.dotran.oms.inventory.application.mapper.InventoryMapper;
@@ -18,7 +23,6 @@ import com.dotran.oms.core.domain.id.SKU;
 import com.dotran.oms.core.domain.id.StoreId;
 import com.dotran.oms.core.domain.id.MerchantId;
 import com.dotran.oms.core.exception.NotFoundException;
-import com.dotran.oms.core.exception.ValidationException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -39,6 +43,11 @@ import static org.mockito.Mockito.*;
 @ExtendWith(MockitoExtension.class)
 @DisplayName("AdjustStockService")
 class AdjustStockServiceTest {
+
+    private static final UserId ACTOR = UserId.of("kc-lan");
+
+    @Mock
+    private StockAccessGuard accessGuard;
 
     @Mock
     private InventoryRepository repository;
@@ -89,6 +98,7 @@ class AdjustStockServiceTest {
 
     private AdjustStockCmd buildCmd(StockMovementType type, long quantity) {
         return AdjustStockCmd.builder()
+                .actor(ACTOR)
                 .merchantId(merchantId)
                 .storeId(storeId)
                 .inventoryId(inventoryId)
@@ -104,7 +114,7 @@ class AdjustStockServiceTest {
         Inventory inventory = buildInventory(100L, 20L);
         AdjustStockCmd cmd = buildCmd(StockMovementType.ADJUSTMENT_IN, 50L);
 
-        when(repository.getById(inventoryId)).thenReturn(Optional.of(inventory));
+        when(repository.getByIdAndMerchantAndStore(inventoryId, merchantId, storeId)).thenReturn(Optional.of(inventory));
         when(repository.stockIn(inventoryId, merchantId, storeId, 50L)).thenReturn(1);
         when(stockMovementRepository.create(any(StockMovement.class))).thenReturn(buildSavedMovement());
         when(inventoryMapper.toDetailDto(any())).thenReturn(mock(InventoryDetailDto.class));
@@ -121,7 +131,7 @@ class AdjustStockServiceTest {
         Inventory inventory = buildInventory(100L, 20L); // available = 80
         AdjustStockCmd cmd = buildCmd(StockMovementType.ADJUSTMENT_OUT, 50L);
 
-        when(repository.getById(inventoryId)).thenReturn(Optional.of(inventory));
+        when(repository.getByIdAndMerchantAndStore(inventoryId, merchantId, storeId)).thenReturn(Optional.of(inventory));
         when(repository.stockOut(inventoryId, merchantId, storeId, 50L)).thenReturn(1);
         when(stockMovementRepository.create(any(StockMovement.class))).thenReturn(buildSavedMovement());
         when(inventoryMapper.toDetailDto(any())).thenReturn(mock(InventoryDetailDto.class));
@@ -133,32 +143,11 @@ class AdjustStockServiceTest {
     }
 
     @Test
-    @DisplayName("unknown merchant on an existing inventory → ValidationException, no stock change, no movement")
-    void shouldRejectUnknownMerchant() {
-        MerchantId otherMerchant = MerchantId.of(UUID.randomUUID());
-        AdjustStockCmd cmd = AdjustStockCmd.builder()
-                .merchantId(otherMerchant)
-                .storeId(storeId)
-                .inventoryId(inventoryId)
-                .movementType(StockMovementType.ADJUSTMENT_IN)
-                .quantity(10L)
-                .reason("Test adjustment")
-                .build();
-
-        when(repository.getById(inventoryId)).thenReturn(Optional.of(buildInventory(100L, 0L)));
-
-        assertThrows(ValidationException.class, () -> adjustStockService.adjust(cmd));
-        verify(repository, never()).stockIn(any(), any(), any(), anyLong());
-        verify(repository, never()).stockOut(any(), any(), any(), anyLong());
-        verifyNoInteractions(stockMovementRepository);
-    }
-
-    @Test
     @DisplayName("throws NotFoundException when inventory does not exist")
     void shouldThrowWhenInventoryNotFound() {
         AdjustStockCmd cmd = buildCmd(StockMovementType.ADJUSTMENT_IN, 10L);
 
-        when(repository.getById(inventoryId)).thenReturn(Optional.empty());
+        when(repository.getByIdAndMerchantAndStore(inventoryId, merchantId, storeId)).thenReturn(Optional.empty());
 
         assertThrows(NotFoundException.class, () -> adjustStockService.adjust(cmd));
     }
@@ -169,7 +158,7 @@ class AdjustStockServiceTest {
         Inventory inventory = buildInventory(100L, 90L); // available = 10
         AdjustStockCmd cmd = buildCmd(StockMovementType.ADJUSTMENT_OUT, 50L);
 
-        when(repository.getById(inventoryId)).thenReturn(Optional.of(inventory));
+        when(repository.getByIdAndMerchantAndStore(inventoryId, merchantId, storeId)).thenReturn(Optional.of(inventory));
 
         assertThrows(InsufficientStockException.class, () -> adjustStockService.adjust(cmd));
         verify(repository, never()).stockOut(any(), any(), any(), anyLong());
@@ -180,7 +169,7 @@ class AdjustStockServiceTest {
     void shouldCreateStockMovementAfterAdjust() {
         Inventory inventory = buildInventory(100L, 0L);
         AdjustStockCmd cmd = buildCmd(StockMovementType.ADJUSTMENT_IN, 50L);
-        when(repository.getById(inventoryId)).thenReturn(Optional.of(inventory));
+        when(repository.getByIdAndMerchantAndStore(inventoryId, merchantId, storeId)).thenReturn(Optional.of(inventory));
         when(repository.stockIn(inventoryId, merchantId, storeId, 50L)).thenReturn(1);
         when(stockMovementRepository.create(any(StockMovement.class))).thenReturn(buildSavedMovement());
         when(inventoryMapper.toDetailDto(any())).thenReturn(mock(InventoryDetailDto.class));
@@ -196,37 +185,14 @@ class AdjustStockServiceTest {
         Inventory inventory = buildInventory(100L, 0L);
         AdjustStockCmd cmd = buildCmd(StockMovementType.ADJUSTMENT_IN, 50L);
 
-        when(repository.getById(inventoryId)).thenReturn(Optional.of(inventory));
+        when(repository.getByIdAndMerchantAndStore(inventoryId, merchantId, storeId)).thenReturn(Optional.of(inventory));
         when(repository.stockIn(inventoryId, merchantId, storeId, 50L)).thenReturn(1);
         when(stockMovementRepository.create(any())).thenReturn(buildSavedMovement());
         when(inventoryMapper.toDetailDto(any())).thenReturn(mock(InventoryDetailDto.class));
 
         adjustStockService.adjust(cmd);
 
-        verify(repository, times(1)).getById(inventoryId);
-    }
-
-    @Test
-    @DisplayName("throws ValidationException when inventory belongs to a different merchant or store")
-    void shouldThrowWhenMerchantOrStoreMismatch() {
-        // inventory belongs to a different store
-        Inventory inventory = Inventory.builder()
-                .id(inventoryId)
-                .merchantId(merchantId)
-                .storeId(StoreId.of(UUID.randomUUID())) // different store
-                .productId(ProductId.of(UUID.randomUUID()))
-                .sku(SKU.of("SKU-001"))
-                .quantity(100L)
-                .reservedQuantity(0L)
-                .status(InventoryStatus.ACTIVE)
-                .build();
-
-        AdjustStockCmd cmd = buildCmd(StockMovementType.ADJUSTMENT_IN, 10L);
-
-        when(repository.getById(inventoryId)).thenReturn(Optional.of(inventory));
-
-        assertThrows(ValidationException.class, () -> adjustStockService.adjust(cmd));
-        verify(repository, never()).stockIn(any(), any(), any(), anyLong());
+        verify(repository, times(1)).getByIdAndMerchantAndStore(inventoryId, merchantId, storeId);
     }
 
     @Test
@@ -235,7 +201,7 @@ class AdjustStockServiceTest {
         Inventory inventory = buildInventory(100L, 0L);
         AdjustStockCmd cmd = buildCmd(StockMovementType.ADJUSTMENT_IN, 50L);
 
-        when(repository.getById(inventoryId)).thenReturn(Optional.of(inventory));
+        when(repository.getByIdAndMerchantAndStore(inventoryId, merchantId, storeId)).thenReturn(Optional.of(inventory));
         when(repository.stockIn(inventoryId, merchantId, storeId, 50L)).thenReturn(0);
 
         assertThrows(InsufficientStockException.class, () -> adjustStockService.adjust(cmd));
@@ -248,7 +214,7 @@ class AdjustStockServiceTest {
         Inventory inventory = buildInventory(100L, 20L); // available=80, domain passes
         AdjustStockCmd cmd = buildCmd(StockMovementType.ADJUSTMENT_OUT, 50L);
 
-        when(repository.getById(inventoryId)).thenReturn(Optional.of(inventory));
+        when(repository.getByIdAndMerchantAndStore(inventoryId, merchantId, storeId)).thenReturn(Optional.of(inventory));
         when(repository.stockOut(inventoryId, merchantId, storeId, 50L)).thenReturn(0);
 
         assertThrows(InsufficientStockException.class, () -> adjustStockService.adjust(cmd));
@@ -259,7 +225,7 @@ class AdjustStockServiceTest {
     @EnumSource(value = StockMovementType.class, names = {"RESERVE", "RESERVE_RELEASE", "RESERVE_EXPIRE"})
     @DisplayName("order hold types are refused (400): no stock change, no movement (BR-INV-05)")
     void shouldRefuseHoldTypes(StockMovementType type) {
-        when(repository.getById(inventoryId)).thenReturn(Optional.of(buildInventory(100L, 20L)));
+        when(repository.getByIdAndMerchantAndStore(inventoryId, merchantId, storeId)).thenReturn(Optional.of(buildInventory(100L, 20L)));
 
         assertThrows(InvalidMovementTypeException.class, () -> adjustStockService.adjust(buildCmd(type, 5L)));
 
@@ -271,7 +237,7 @@ class AdjustStockServiceTest {
     @Test
     @DisplayName("manual SALE is a stock-out (BR-INV-05)")
     void shouldAllowManualSale() {
-        when(repository.getById(inventoryId)).thenReturn(Optional.of(buildInventory(100L, 0L)));
+        when(repository.getByIdAndMerchantAndStore(inventoryId, merchantId, storeId)).thenReturn(Optional.of(buildInventory(100L, 0L)));
         when(repository.stockOut(inventoryId, merchantId, storeId, 5L)).thenReturn(1);
         when(stockMovementRepository.create(any(StockMovement.class))).thenReturn(buildSavedMovement());
         when(inventoryMapper.toDetailDto(any())).thenReturn(mock(InventoryDetailDto.class));
@@ -279,5 +245,43 @@ class AdjustStockServiceTest {
         adjustStockService.adjust(buildCmd(StockMovementType.SALE, 5L));
 
         verify(repository).stockOut(inventoryId, merchantId, storeId, 5L);
+    }
+
+    @Test
+    @DisplayName("the access check comes first: refused → nothing read, no stock change, no movement")
+    void shouldCheckAccessFirst() {
+        doThrow(new ForbiddenException()).when(accessGuard).requireEditor(ACTOR, merchantId, storeId);
+
+        assertThrows(ForbiddenException.class,
+                () -> adjustStockService.adjust(buildCmd(StockMovementType.ADJUSTMENT_IN, 10L)));
+
+        verifyNoInteractions(repository, stockMovementRepository, inventoryMapper);
+    }
+
+    @Test
+    @DisplayName("not this merchant's and store's inventory → 404, no stock change, no movement")
+    void shouldNotTouchAnotherStoresInventory() {
+        when(repository.getByIdAndMerchantAndStore(inventoryId, merchantId, storeId)).thenReturn(Optional.empty());
+
+        assertThrows(InventoryNotFoundException.class,
+                () -> adjustStockService.adjust(buildCmd(StockMovementType.ADJUSTMENT_IN, 10L)));
+
+        verifyNoMoreInteractions(repository);
+        verifyNoInteractions(stockMovementRepository);
+    }
+
+    @Test
+    @DisplayName("the movement records who adjusted (BR-USR-07)")
+    void shouldRecordTheActor() {
+        when(repository.getByIdAndMerchantAndStore(inventoryId, merchantId, storeId))
+                .thenReturn(Optional.of(buildInventory(100L, 0L)));
+        when(repository.stockIn(inventoryId, merchantId, storeId, 5L)).thenReturn(1);
+        when(stockMovementRepository.create(any(StockMovement.class))).thenReturn(buildSavedMovement());
+
+        adjustStockService.adjust(buildCmd(StockMovementType.ADJUSTMENT_IN, 5L));
+
+        ArgumentCaptor<StockMovement> movement = ArgumentCaptor.forClass(StockMovement.class);
+        verify(stockMovementRepository).create(movement.capture());
+        assertEquals(ACTOR, movement.getValue().getActorUserId());
     }
 }

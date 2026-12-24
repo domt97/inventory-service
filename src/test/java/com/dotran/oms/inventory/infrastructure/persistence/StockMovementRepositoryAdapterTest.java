@@ -1,5 +1,7 @@
 package com.dotran.oms.inventory.infrastructure.persistence;
 
+import java.time.Instant;
+import com.dotran.oms.inventory.application.dto.StockMovementCursor;
 import com.dotran.oms.inventory.common.id.StockMovementId;
 import com.dotran.oms.inventory.common.id.StockReservationId;
 import com.dotran.oms.inventory.domain.enums.ReservationStatus;
@@ -120,6 +122,21 @@ class StockMovementRepositoryAdapterTest {
 
             assertTrue(result.isEmpty());
         }
+    }
+
+    @Test
+    @DisplayName("page: the first page has its own query; a cursor passes its instant and id")
+    void shouldPage() {
+        StockMovement movement = buildMovement();
+        StockMovementEntity entity = buildEntity(1L);
+        Instant at = Instant.parse("2026-12-24T08:00:00.123456Z");
+        when(mapper.fromEntity(entity)).thenReturn(movement);
+        when(repository.findFirstPage(inventoryUUID, merchantId.getValue(), storeId.getValue(), 21)).thenReturn(List.of(entity));
+        when(repository.findPageAfter(inventoryUUID, merchantId.getValue(), storeId.getValue(), at, 7L, 21))
+                .thenReturn(List.of(entity, entity));
+
+        assertEquals(1, adapter.page(inventoryId, merchantId, storeId, null, 21).size());
+        assertEquals(2, adapter.page(inventoryId, merchantId, storeId, new StockMovementCursor(at, 7L), 21).size());
     }
 
     @Nested

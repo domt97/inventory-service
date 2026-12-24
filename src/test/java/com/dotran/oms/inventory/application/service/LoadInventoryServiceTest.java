@@ -1,5 +1,9 @@
 package com.dotran.oms.inventory.application.service;
 
+import org.mockito.InOrder;
+import com.dotran.oms.inventory.domain.exception.InventoryNotFoundException;
+import com.dotran.oms.inventory.application.service.access.StockAccessGuard;
+import com.dotran.oms.core.domain.id.UserId;
 import com.dotran.oms.inventory.application.dto.InventoryDetailDto;
 import com.dotran.oms.inventory.application.mapper.InventoryMapper;
 import com.dotran.oms.inventory.application.repository.InventoryRepository;
@@ -32,6 +36,11 @@ import static org.mockito.Mockito.*;
 @ExtendWith(MockitoExtension.class)
 @DisplayName("LoadInventoryService")
 class LoadInventoryServiceTest {
+
+    private static final UserId ACTOR = UserId.of("kc-lan");
+
+    @Mock
+    private StockAccessGuard accessGuard;
 
     @Mock
     private InventoryRepository repository;
@@ -69,32 +78,62 @@ class LoadInventoryServiceTest {
     }
 
     @Nested
-    @DisplayName("loadById")
-    class LoadById {
+    @DisplayName("loadInStore")
+    class LoadInStore {
 
         @Test
-        @DisplayName("returns mapped DTO when inventory exists")
+        @DisplayName("checks access, then reads by id, merchant and store")
         void shouldReturnDtoWhenFound() {
             Inventory inventory = buildInventory(inventoryId);
             InventoryDetailDto dto = mock(InventoryDetailDto.class);
-
-            when(repository.getById(inventoryId)).thenReturn(Optional.of(inventory));
+            when(repository.getByIdAndMerchantAndStore(inventoryId, merchantId, storeId)).thenReturn(Optional.of(inventory));
             when(mapper.toDetailDto(inventory)).thenReturn(dto);
 
-            InventoryDetailDto result = loadInventoryService.loadById(inventoryId);
+            assertSame(dto, loadInventoryService.loadInStore(ACTOR, merchantId, storeId, inventoryId));
 
-            assertSame(dto, result);
-            verify(mapper).toDetailDto(inventory);
+            InOrder order = inOrder(accessGuard, repository);
+            order.verify(accessGuard).requireReader(ACTOR, merchantId, storeId);
+            order.verify(repository).getByIdAndMerchantAndStore(inventoryId, merchantId, storeId);
         }
 
         @Test
-        @DisplayName("throws NotFoundException when inventory does not exist")
+        @DisplayName("not in this store → 404")
         void shouldThrowWhenNotFound() {
-            when(repository.getById(inventoryId)).thenReturn(Optional.empty());
+            when(repository.getByIdAndMerchantAndStore(inventoryId, merchantId, storeId)).thenReturn(Optional.empty());
 
-            assertThrows(NotFoundException.class,
-                    () -> loadInventoryService.loadById(inventoryId));
-            verifyNoInteractions(mapper);
+            assertThrows(InventoryNotFoundException.class,
+                    () -> loadInventoryService.loadInStore(ACTOR, merchantId, storeId, inventoryId));
+        }
+
+        @Test
+        @DisplayName("refused → nothing read, on both seller reads")
+        void shouldReadNothingWhenRefused() {
+            doThrow(new InventoryNotFoundException()).when(accessGuard).requireReader(ACTOR, merchantId, storeId);
+
+            assertThrows(InventoryNotFoundException.class,
+                    () -> loadInventoryService.loadInStore(ACTOR, merchantId, storeId, inventoryId));
+            assertThrows(InventoryNotFoundException.class,
+                    () -> loadInventoryService.loadProductInStore(ACTOR, merchantId, storeId, productId));
+            verifyNoInteractions(repository, mapper);
+        }
+    }
+
+    @Nested
+    @DisplayName("loadProductInStore")
+    class LoadProductInStore {
+
+        @Test
+        @DisplayName("checks access, then maps the store's inventories; none → an empty list, not 404")
+        void shouldReturnTheStoresInventories() {
+            assertTrue(loadInventoryService.loadProductInStore(ACTOR, merchantId, storeId, productId).isEmpty());
+
+            Inventory inventory = buildInventory(inventoryId);
+            InventoryDetailDto dto = mock(InventoryDetailDto.class);
+            when(repository.getByMerchantStoreAndProduct(merchantId, storeId, productId)).thenReturn(List.of(inventory));
+            when(mapper.toDetailDto(inventory)).thenReturn(dto);
+            assertEquals(List.of(dto), loadInventoryService.loadProductInStore(ACTOR, merchantId, storeId, productId));
+
+            verify(accessGuard, times(2)).requireReader(ACTOR, merchantId, storeId);
         }
     }
 
@@ -119,6 +158,7 @@ class LoadInventoryServiceTest {
 
             assertEquals(2, result.size());
             verify(mapper, times(2)).toDetailDto(any());
+            verifyNoInteractions(accessGuard); // the storefront's anonymous read
         }
 
         @Test

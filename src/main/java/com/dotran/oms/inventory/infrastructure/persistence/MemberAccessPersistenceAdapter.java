@@ -6,6 +6,7 @@ import com.dotran.oms.core.domain.id.StoreId;
 import com.dotran.oms.core.domain.id.UserId;
 import com.dotran.oms.inventory.application.command.MemberSnapshotCmd;
 import com.dotran.oms.inventory.application.repository.MemberAccessRepository;
+import com.dotran.oms.inventory.domain.enums.MemberRole;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -51,6 +52,13 @@ public class MemberAccessPersistenceAdapter implements MemberAccessRepository {
             FROM merchant_member_access WHERE member_id = :memberId
             """;
 
+    /** Public for the query-plan test. Index: uk_merchant_member_access_user_merchant. */
+    public static final String ACTIVE_ROLE = """
+            SELECT role FROM merchant_member_access
+            WHERE user_id = :userId AND merchant_id = :merchantId AND active
+              AND (all_stores OR CAST(:storeId AS uuid) = ANY (store_ids))
+            """;
+
     private final NamedParameterJdbcTemplate jdbc;
 
     @Override
@@ -78,6 +86,15 @@ public class MemberAccessPersistenceAdapter implements MemberAccessRepository {
                         .addValue("userId", userId.getValue()),
                 (rs, n) -> new StoredMember(rs.getBoolean("same"), rs.getLong("version")));
         return rows.stream().findFirst();
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Optional<MemberRole> activeRole(UserId userId, MerchantId merchantId, StoreId storeId) {
+        return jdbc.queryForList(ACTIVE_ROLE, new MapSqlParameterSource()
+                .addValue("userId", userId.getValue())
+                .addValue("merchantId", merchantId.getValue())
+                .addValue("storeId", storeId.getValue()), String.class).stream().map(MemberRole::valueOf).findFirst();
     }
 
     /**

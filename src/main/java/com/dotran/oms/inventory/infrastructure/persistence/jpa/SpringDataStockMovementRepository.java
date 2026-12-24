@@ -6,6 +6,7 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
@@ -13,6 +14,33 @@ import java.util.UUID;
 public interface SpringDataStockMovementRepository extends JpaRepository<StockMovementEntity, Long> {
 
     List<StockMovementEntity> findAllByInventoryId(UUID inventoryId);
+
+    /** First page, newest first. Index: idx_stock_movement_inventory_created (V8). */
+    @Query(value = """
+        SELECT * FROM stock_movements
+        WHERE inventory_id = :inventoryId AND merchant_id = :merchantId AND store_id = :storeId
+        ORDER BY created_at DESC, id DESC
+        LIMIT :limit
+        """, nativeQuery = true)
+    List<StockMovementEntity> findFirstPage(@Param("inventoryId") UUID inventoryId,
+                                            @Param("merchantId") UUID merchantId,
+                                            @Param("storeId") UUID storeId,
+                                            @Param("limit") int limit);
+
+    /** The rows after (created_at, id) in the same order; the row comparison is one range of the index. */
+    @Query(value = """
+        SELECT * FROM stock_movements
+        WHERE inventory_id = :inventoryId AND merchant_id = :merchantId AND store_id = :storeId
+          AND (created_at, id) < (CAST(:createdAt AS timestamptz), :id)
+        ORDER BY created_at DESC, id DESC
+        LIMIT :limit
+        """, nativeQuery = true)
+    List<StockMovementEntity> findPageAfter(@Param("inventoryId") UUID inventoryId,
+                                            @Param("merchantId") UUID merchantId,
+                                            @Param("storeId") UUID storeId,
+                                            @Param("createdAt") Instant createdAt,
+                                            @Param("id") long id,
+                                            @Param("limit") int limit);
 
     /**
      * One movement per reservation now in {@code status}: reference {@code StockMovement.REFERENCE_TYPE_ORDER_ITEM} / order item id, {@code reservation_id}
