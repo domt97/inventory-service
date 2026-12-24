@@ -1,6 +1,8 @@
 package com.dotran.oms.inventory.infrastructure.persistence;
 
-import java.time.Instant;
+import com.dotran.oms.core.domain.id.InventoryId;
+import com.dotran.oms.core.domain.id.MerchantId;
+import com.dotran.oms.core.domain.id.StoreId;
 import com.dotran.oms.inventory.application.dto.StockMovementCursor;
 import com.dotran.oms.inventory.common.id.StockMovementId;
 import com.dotran.oms.inventory.common.id.StockReservationId;
@@ -10,9 +12,6 @@ import com.dotran.oms.inventory.domain.model.StockMovement;
 import com.dotran.oms.inventory.infrastructure.mapper.StockMovementPersistenceMapper;
 import com.dotran.oms.inventory.infrastructure.persistence.entity.StockMovementEntity;
 import com.dotran.oms.inventory.infrastructure.persistence.jpa.SpringDataStockMovementRepository;
-import com.dotran.oms.core.domain.id.InventoryId;
-import com.dotran.oms.core.domain.id.StoreId;
-import com.dotran.oms.core.domain.id.MerchantId;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -22,6 +21,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -71,26 +71,18 @@ class StockMovementRepositoryAdapterTest {
         return entity;
     }
 
-    @Nested
-    @DisplayName("create")
-    class Create {
+    @Test
+    @DisplayName("insertAdjustment: one row → true, a key that is taken → false; absent values are passed as null")
+    void shouldInsertAdjustment() {
+        UUID key = UUID.randomUUID();
+        Instant at = Instant.parse("2026-12-24T08:00:00.123456Z");
+        StockMovement movement = StockMovement.builder().merchantId(merchantId).storeId(storeId).inventoryId(inventoryId)
+                .type(StockMovementType.ADJUSTMENT_IN).quantity(10L).idempotencyKey(key).createdAt(at).build();
+        when(repository.insertAdjustment(merchantId.getValue(), storeId.getValue(), inventoryUUID, "ADJUSTMENT_IN", 10L, null,
+                null, null, null, key, at)).thenReturn(1, 0);
 
-        @Test
-        @DisplayName("maps domain to entity, saves, and returns mapped domain")
-        void shouldCreateAndReturnMappedMovement() {
-            StockMovement movement = buildMovement();
-            StockMovementEntity entity = buildEntity(1L);
-            StockMovementEntity saved = buildEntity(1L);
-
-            when(mapper.fromStockMovement(movement)).thenReturn(entity);
-            when(repository.saveAndFlush(entity)).thenReturn(saved);
-            when(mapper.fromEntity(saved)).thenReturn(movement);
-
-            StockMovement result = adapter.create(movement);
-
-            assertSame(movement, result);
-            verify(repository).saveAndFlush(entity);
-        }
+        assertTrue(adapter.insertAdjustment(movement));
+        assertFalse(adapter.insertAdjustment(movement));
     }
 
     @Nested

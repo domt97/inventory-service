@@ -300,6 +300,7 @@ reference_type  VARCHAR(50)   -- e.g. ORDER, ADJUSTMENT
 reference_id    UUID          -- polymorphic FK
 reason          VARCHAR(255)
 actor_user_id   VARCHAR(255)  -- the member who adjusted by hand, NULL for order movements
+idempotency_key UUID          -- the client's key of a manual adjustment, unique per inventory
 created_at
 ```
 
@@ -373,8 +374,8 @@ http://localhost:8058/swagger-ui.html
 | `GET` | `/v1/inventory/inventories/products/{productId}` | Anyone, no token | Get all inventories for a product (storefront) |
 | `GET` | `/v1/inventory/merchants/{merchantId}/stores/{storeId}/inventories/{inventoryId}` | Members of the store | Get one inventory |
 | `GET` | `/v1/inventory/merchants/{merchantId}/stores/{storeId}/products/{productId}/inventories` | Members of the store | Get a product's inventories in the store |
-| `POST` | `/v1/inventory/merchants/{merchantId}/stores/{storeId}/inventories/{inventoryId}/stock-adjustments` | Owner, or manager of the store | Adjust stock (`movementType`: any type except the hold types) |
-| `POST` | `/v1/inventory/inventories/{inventoryId}` | Owner, or manager of the store | Deprecated: the same, with `merchantId` and `storeId` in the body |
+| `POST` | `/v1/inventory/merchants/{merchantId}/stores/{storeId}/inventories/{inventoryId}/stock-adjustments` | Owner, or manager of the store | Adjust stock (`movementType`: any type except the hold types). Header `Idempotency-Key` (UUID) required: a repeat counts once |
+| `POST` | `/v1/inventory/inventories/{inventoryId}` | Owner, or manager of the store | Deprecated: the same without a key (a repeat counts twice), with `merchantId` and `storeId` in the body |
 
 ### Stock Movements
 

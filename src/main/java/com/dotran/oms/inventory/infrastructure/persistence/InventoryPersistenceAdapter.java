@@ -1,20 +1,24 @@
 package com.dotran.oms.inventory.infrastructure.persistence;
 
+import com.dotran.oms.core.annotation.PersistenceAdapter;
+import com.dotran.oms.core.domain.id.InventoryId;
+import com.dotran.oms.core.domain.id.MerchantId;
+import com.dotran.oms.core.domain.id.ProductId;
+import com.dotran.oms.core.domain.id.SKU;
+import com.dotran.oms.core.domain.id.StoreId;
+import com.dotran.oms.core.exception.NotFoundException;
 import com.dotran.oms.inventory.application.repository.InventoryRepository;
 import com.dotran.oms.inventory.application.repository.StockState;
 import com.dotran.oms.inventory.domain.enums.InventoryStatus;
+import com.dotran.oms.inventory.domain.exception.InventoryNotFoundException;
 import com.dotran.oms.inventory.domain.model.Inventory;
 import com.dotran.oms.inventory.infrastructure.mapper.InventoryPersistenceMapper;
 import com.dotran.oms.inventory.infrastructure.persistence.entity.InventoryEntity;
 import com.dotran.oms.inventory.infrastructure.persistence.jpa.SpringDataInventoryRepository;
-import com.dotran.oms.core.annotation.PersistenceAdapter;
-import com.dotran.oms.core.domain.id.InventoryId;
-import com.dotran.oms.core.domain.id.ProductId;
-import com.dotran.oms.core.domain.id.SKU;
-import com.dotran.oms.core.domain.id.StoreId;
-import com.dotran.oms.core.domain.id.MerchantId;
-import com.dotran.oms.core.exception.NotFoundException;
+import jakarta.persistence.EntityManager;
 import lombok.RequiredArgsConstructor;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Collection;
 import java.util.HashSet;
@@ -34,6 +38,7 @@ public class InventoryPersistenceAdapter implements InventoryRepository {
 
     private final SpringDataInventoryRepository springDataInventoryRepository;
     private final InventoryPersistenceMapper mapper;
+    private final EntityManager entityManager;
 
 
     @Override
@@ -119,6 +124,16 @@ public class InventoryPersistenceAdapter implements InventoryRepository {
     public Optional<Inventory> getByIdAndMerchantAndStore(InventoryId inventoryId, MerchantId merchantId, StoreId storeId) {
         return springDataInventoryRepository.findByIdAndMerchantIdAndStoreId(inventoryId.getValue(),
                 merchantId.getValue(), storeId.getValue()).map(mapper::fromEntity);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Inventory reload(InventoryId inventoryId, MerchantId merchantId, StoreId storeId) {
+        InventoryEntity entity = springDataInventoryRepository.findByIdAndMerchantIdAndStoreId(inventoryId.getValue(),
+                merchantId.getValue(), storeId.getValue()).orElseThrow(InventoryNotFoundException::new);
+        entityManager.refresh(entity);
+
+        return mapper.fromEntity(entity);
     }
 
     @Override

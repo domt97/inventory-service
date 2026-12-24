@@ -1,12 +1,12 @@
 package com.dotran.oms.inventory.application.repository;
 
-import com.dotran.oms.inventory.domain.enums.InventoryStatus;
-import com.dotran.oms.inventory.domain.model.Inventory;
 import com.dotran.oms.core.domain.id.InventoryId;
+import com.dotran.oms.core.domain.id.MerchantId;
 import com.dotran.oms.core.domain.id.ProductId;
 import com.dotran.oms.core.domain.id.SKU;
 import com.dotran.oms.core.domain.id.StoreId;
-import com.dotran.oms.core.domain.id.MerchantId;
+import com.dotran.oms.inventory.domain.enums.InventoryStatus;
+import com.dotran.oms.inventory.domain.model.Inventory;
 
 import java.util.Collection;
 import java.util.List;
@@ -26,6 +26,12 @@ public interface InventoryRepository {
 
     /** The inventory only when it belongs to this merchant and store. */
     Optional<Inventory> getByIdAndMerchantAndStore(InventoryId inventoryId, MerchantId merchantId, StoreId storeId);
+
+    /**
+     * The row as the database has it now. The stock updates bypass the persistence context, and a transaction may have waited
+     * since it read the row: asking {@link #getByIdAndMerchantAndStore} again returns the values of the first read.
+     */
+    Inventory reload(InventoryId inventoryId, MerchantId merchantId, StoreId storeId);
 
     /** The product's inventories in the merchant's store; empty when there is none. */
     List<Inventory> getByMerchantStoreAndProduct(MerchantId merchantId, StoreId storeId, ProductId productId);

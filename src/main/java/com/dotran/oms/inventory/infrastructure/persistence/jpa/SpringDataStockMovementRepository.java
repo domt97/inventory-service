@@ -9,11 +9,41 @@ import org.springframework.data.repository.query.Param;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 public interface SpringDataStockMovementRepository extends JpaRepository<StockMovementEntity, Long> {
 
     List<StockMovementEntity> findAllByInventoryId(UUID inventoryId);
+
+    Optional<StockMovementEntity> findByInventoryIdAndMerchantIdAndStoreIdAndIdempotencyKey(
+            UUID inventoryId, UUID merchantId, UUID storeId, UUID idempotencyKey);
+
+    /**
+     * A manual adjustment's movement: 1, or 0 when the key already made one for the inventory (BR-INV-12). A row without a key is
+     * outside the index and never conflicts. The nullable values are cast from text: Hibernate may bind an untyped null as
+     * bytea, which has no cast to uuid.
+     */
+    @Modifying
+    @Query(value = """
+        INSERT INTO stock_movements (merchant_id, store_id, inventory_id, type, quantity, reference_type, reference_id,
+                                     reason, actor_user_id, idempotency_key, created_at)
+        VALUES (:merchantId, :storeId, :inventoryId, :type, :quantity, CAST(:referenceType AS VARCHAR),
+                CAST(CAST(:referenceId AS TEXT) AS UUID), CAST(:reason AS VARCHAR), CAST(:actorUserId AS VARCHAR),
+                CAST(CAST(:idempotencyKey AS TEXT) AS UUID), CAST(:createdAt AS timestamptz))
+        ON CONFLICT (inventory_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
+        """, nativeQuery = true)
+    int insertAdjustment(@Param("merchantId") UUID merchantId,
+                         @Param("storeId") UUID storeId,
+                         @Param("inventoryId") UUID inventoryId,
+                         @Param("type") String type,
+                         @Param("quantity") long quantity,
+                         @Param("referenceType") String referenceType,
+                         @Param("referenceId") UUID referenceId,
+                         @Param("reason") String reason,
+                         @Param("actorUserId") String actorUserId,
+                         @Param("idempotencyKey") UUID idempotencyKey,
+                         @Param("createdAt") Instant createdAt);
 
     /** First page, newest first. Index: idx_stock_movement_inventory_created (V8). */
     @Query(value = """

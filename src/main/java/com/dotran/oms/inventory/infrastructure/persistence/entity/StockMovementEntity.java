@@ -67,6 +67,10 @@ public class StockMovementEntity {
     @Column(name = "actor_user_id")
     private String actorUserId;
 
+    /** The client's key of a manual adjustment (V9); null for every other movement. */
+    @Column(name = "idempotency_key")
+    private UUID idempotencyKey;
+
     @CreationTimestamp
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;

@@ -29,7 +29,7 @@ heartbeat table `debezium_heartbeat`).
 | Layer | Package | Contains |
 |-------|---------|----------|
 | Domain (no Spring) | `domain/model` | `Inventory` (aggregate), `StockReservation` (aggregate), `StockReservationOrder` (order header, + `ReservationRejection`), `StockMovement` (audit entity) |
-| | `domain/enums`, `exception` | `ReservationStatus`, `StockMovementType`, `InventoryStatus`, `ProductStatus`, `ProductSkuStatus`, `OrderReservationStatus`, `LineRejectionReason`, `OrderRejectionReason`, `MemberRole`; `InsufficientStockException`, `InvalidQuantityException`, `InvalidReservation*`, `InvalidCatalogEventException`, `CatalogOwnershipMismatchException`, `InventoryNotOrderableException`, `InvalidMovementTypeException`, `InvalidStockCommandException`, `StockCommandOwnershipMismatchException`, `InvalidMemberSnapshotException`, `MemberSnapshotMismatchException`, `InventoryNotFoundException` |
+| | `domain/enums`, `exception` | `ReservationStatus`, `StockMovementType`, `InventoryStatus`, `ProductStatus`, `ProductSkuStatus`, `OrderReservationStatus`, `LineRejectionReason`, `OrderRejectionReason`, `MemberRole`; `InsufficientStockException`, `InvalidQuantityException`, `InvalidReservation*`, `InvalidCatalogEventException`, `CatalogOwnershipMismatchException`, `InventoryNotOrderableException`, `InvalidMovementTypeException`, `InvalidStockCommandException`, `StockCommandOwnershipMismatchException`, `InvalidMemberSnapshotException`, `MemberSnapshotMismatchException`, `InventoryNotFoundException`, `IdempotencyKeyReusedException` |
 | Application | `application/usecase/{inventory,reservation,movement,access}` | Inbound ports `XxxUseCase` |
 | | `application/service` | `@UseCase` implementations (flat package), `@Transactional` here; `service/access/StockAccessGuard` |
 | | `application/command`, `dto`, `repository`, `jobs` | `XxxCmd`, `XxxDto`, outbound ports |
@@ -55,9 +55,9 @@ heartbeat table `debezium_heartbeat`).
   | `POST …/merchants/{merchantId}/stores/{storeId}/inventories/{inventoryId}/stock-adjustments` | OWNER, or a MANAGER holding the store (`requireEditor`) |
   | old `POST /v1/inventory/inventories/{inventoryId}` (merchant and store from the body), old `GET /v1/inventory/inventories/stock-movements/{inventoryId}` (from the row) | the same two rules; deprecated, removed once oms-web has moved (workspace `architecture/plans/store-staff-auth.md` step 13) |
 
-- **Every seller use case calls `StockAccessGuard` first.** Answers: 401 → request shape 400 → not a member or store not held 404 →
+- **Every seller use case calls `StockAccessGuard` before it reads or writes any data.** Answers: 401 → request shape 400 → not a member or store not held 404 →
   STAFF adjusting 403 (also for an unknown inventory: it does not say whether the id exists) → no such row in this store 404 →
-  the domain's own 400 or 409. Every 404 is "Inventory not found". The old movements path has to read the row before the guard,
+  key already used 409 (or a repeat's 200) → the domain's own 400 or 409. Every 404 is "Inventory not found". The old movements path has to read the row before the guard,
   and answers a refused caller exactly as an unknown id.
 - **A rejected body is never logged**: `InventoryExceptionHandler` logs the number of field errors only, because oms-core's line
   prints the value, here a seller's free text.
@@ -71,7 +71,21 @@ heartbeat table `debezium_heartbeat`).
 - **The movement page** is ordered by `(created_at, id)`, newest first, `pageSize` 1..50 (default 20), opaque `after`, index
   `idx_stock_movement_inventory_created` (V8). Never page by id: `stock_movements_seq` hands each connection its own block of 20
   ids, so ids do not follow time.
-- **No idempotency key on an adjust yet**: a retry after a lost answer applies it twice (workspace open question 84).
+- **An adjust counts once per `Idempotency-Key`** (BR-INV-12; a UUID, required on `…/stock-adjustments`, 400 without it), kept on its
+  movement (`uk_stock_movement_idempotency_key`, V9: one key per inventory). The same key and content again: 200 with the current
+  stock, nothing written. Other content: 409 `IDEMPOTENCY_KEY_REUSED`. A refusal leaves the key free. The old path has no key: a
+  repeat there counts twice (workspace open question 84).
+  - `AdjustStockService` **writes the movement before the stock rule and the stock**: "take out 10 of 10" repeated would otherwise be
+    refused at 0. A second request with the key waits on the index for the first. Keep that order, and never write a key while
+    holding an inventory row: that is what rules out a deadlock.
+  - The stock is read again (`InventoryRepository.reload`, a refresh) after the insert and for the answer: the native updates bypass
+    the persistence context, so a plain find returns the first read.
+  - `created_at` is taken before the wait for the inventory row, so two adjustments at the same moment can be listed in another
+    order than they were applied.
+- **Error codes** (API: renaming one is BREAKING): 409 `IDEMPOTENCY_KEY_REUSED`, 409 `INSUFFICIENT_STOCK`, 503 `STOCK_BUSY` +
+  `Retry-After: 1` (`TransientDbFailures`, by SQL state: a lock wait, a cancelled statement, a deadlock or a passed deadline; for an adjust 3 s, 5 s
+  and 10 s). `STOCK_BUSY` can come from **any** endpoint, and it does not promise that nothing was written: a commit that failed
+  is unknown.
 
 ## Stock invariants — read before touching stock
 
@@ -256,11 +270,11 @@ Also alert on the lag of group `inventory-merchant-member-changed` (> 60 s).
 
 1. **Domain**: rule in the aggregate method; throw a domain exception.
 2. **Port + command**: `application/usecase/<area>/XxxUseCase`, `application/command/XxxCmd` (carry `MerchantId`, `StoreId` and, for a seller endpoint, `UserId actor`).
-3. **Service**: `application/service/XxxService` with `@UseCase` + `@Transactional`. **A seller use case calls `StockAccessGuard` as its first statement**, and its queries filter by merchant and store. Stock changes through a guarded repository method (see invariants).
-4. **Audit**: write a `StockMovement` with the right `StockMovementType`, `reference_type` and `reference_id` for every quantity change, and the actor if a member made it.
+3. **Service**: `application/service/XxxService` with `@UseCase` + `@Transactional`. **A seller use case calls `StockAccessGuard` before it reads or writes any data** (only setting timeouts may come first), and its queries filter by merchant and store. Stock changes through a guarded repository method (see invariants).
+4. **Audit**: write a `StockMovement` with the right `StockMovementType`, `reference_type` and `reference_id` for every quantity change, the actor if a member made it and the client's key if it sends one.
 5. **Entry point**: REST controller (under `…/merchants/{merchantId}/stores/{storeId}`, `@CurrentUser UserId actor`) or a consumer in `infrastructure/message`. Consumers map the external DTO to a command and must be **idempotent** (Kafka delivery is at-least-once).
 6. **Errors**: map in `InventoryExceptionHandler` (extends `oms-core` `GlobalExceptionHandler`).
-7. **Migration**: `src/main/resources/db/migration/V<next>__<what>.sql` (latest is `V8`); every table has `merchant_id`.
+7. **Migration**: `src/main/resources/db/migration/V<next>__<what>.sql` (latest is `V9`); every table has `merchant_id`.
    Exception: `inventory.debezium_heartbeat` belongs to the connector setup (`development` repo SQL script) and has no
    `merchant_id`. It is not managed by Flyway today: do not add a migration for it while the `development` script creates
    it (moving it is open question 55 in oms-workspace). Events go through `outbox_events`; a new table that must reach
@@ -277,7 +291,7 @@ Also alert on the lag of group `inventory-merchant-member-changed` (> 60 s).
 - **Integration tests** (`src/integrationTest`, Gradle suite `integrationTest`, Docker needed): Testcontainers
   `postgres:16-alpine`, Flyway V1..Vn, the JPA slice with the persistence adapters and the stock command services
   (`support/PostgresIT`; no Kafka/SQS). They cover the native SQL, constraints, JSONB, `FOR UPDATE`, lock timeouts and
-  races, transaction timeouts, and the outbox as Debezium would see it in the WAL (a `test_decoding` slot, `support/WalSlot`; the container runs with `wal_level=logical`) (`StockSqlIT`, `StockCommandsIT`, `StockConcurrencyIT`, `StockCommandTransactionIT`, `OutboxSqlIT`, `StockRepliesIT`, `OutboxFailureIT`), the command consumers on the real use cases (`StockCommandConsumersIT`: JSON record in, rows and the reply in the WAL out), the real timeout exceptions against the Kafka error handler (`StockCommandErrorClassificationIT`), the membership projection (`MemberProjectionSqlIT`, `MerchantMemberChangedConsumerIT`), who may read and adjust stock (`StockAccessIT`: each role on each use case, paging, query plans, a held member row) and the two ports (`ManagementPortIT`: a small web context on random ports, no database). Not covered by any automated test (no broker): that the listener container applies the `@KafkaListener` settings and the error handler bean, the deserializers, DLT publishing and topic creation — check by hand with `kafka-console-producer` after a change there, on a **separate** Kafka, Postgres and LocalStack: the consumer groups are literals, so a second instance on the shared local stack would take records from the running service and commit its offsets. Override the bootstrap servers, `SPRING_DATASOURCE_URL` **and** `SPRING_FLYWAY_URL`, `AWS_ENDPOINT` **and** `SPRING_CLOUD_AWS_ENDPOINT`, and both ports. Run: `./gradlew integrationTest`; CI job `Integration tests`
+  races, transaction timeouts, and the outbox as Debezium would see it in the WAL (a `test_decoding` slot, `support/WalSlot`; the container runs with `wal_level=logical`) (`StockSqlIT`, `StockCommandsIT`, `StockConcurrencyIT`, `StockCommandTransactionIT`, `OutboxSqlIT`, `StockRepliesIT`, `OutboxFailureIT`), the command consumers on the real use cases (`StockCommandConsumersIT`: JSON record in, rows and the reply in the WAL out), the real timeout exceptions against the Kafka error handler (`StockCommandErrorClassificationIT`), the membership projection (`MemberProjectionSqlIT`, `MerchantMemberChangedConsumerIT`), who may read and adjust stock (`StockAccessIT`: each role on each use case, paging, query plans, a held member row), an adjust once per key (`StockAdjustIdempotencyIT`: repeats, refusals, forced overlaps, a held key or row) and the two ports (`ManagementPortIT`: a small web context on random ports, no database). Not covered by any automated test (no broker): that the listener container applies the `@KafkaListener` settings and the error handler bean, the deserializers, DLT publishing and topic creation — check by hand with `kafka-console-producer` after a change there, on a **separate** Kafka, Postgres and LocalStack: the consumer groups are literals, so a second instance on the shared local stack would take records from the running service and commit its offsets. Override the bootstrap servers, `SPRING_DATASOURCE_URL` **and** `SPRING_FLYWAY_URL`, `AWS_ENDPOINT` **and** `SPRING_CLOUD_AWS_ENDPOINT`, and both ports. Run: `./gradlew integrationTest`; CI job `Integration tests`
   (not a required check yet). Any change to native SQL or locking needs an IT here.
 
 ## Git workflow

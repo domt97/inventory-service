@@ -36,14 +36,14 @@ public class StockAdjustmentRequest {
     @NotNull
     private StockMovementType movementType;
 
-    /** At most the column's width; no NUL character, which Postgres cannot store. */
+    /** At most the column's width; no NUL character and no half surrogate pair, which cannot be stored as sent. */
     @Size(max = 50)
-    @Pattern(regexp = "[^\\x00]*", message = "must not contain a NUL character")
+    @Pattern(regexp = "[^\\x00\\p{Cs}]*", message = "must contain only characters that can be stored")
     private String referenceType;
 
     private UUID referenceId;
 
     @Size(max = 255)
-    @Pattern(regexp = "[^\\x00]*", message = "must not contain a NUL character")
+    @Pattern(regexp = "[^\\x00\\p{Cs}]*", message = "must contain only characters that can be stored")
     private String reason;
 }
