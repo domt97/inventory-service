@@ -11,11 +11,13 @@ change gets: workspace `CLAUDE.md` → *Review policy*. Branches, CI and oms-cor
 ## Owns
 
 Stock truth per (store, SKU): quantity, reservations for orders, and an audit trail of every stock change.
-Postgres DB `inventory`, schema `inventory`; no DynamoDB (merchant id arrives with `ProductCreated`). Port **8058**.
+Postgres DB `inventory`, schema `inventory`; no DynamoDB (merchant id arrives with `ProductCreated`). Port **8058**; health and metrics on
+port **9058**.
 Consumes `ProductCreated` and `ProductUpdated` (Kafka, through `SyncProductInventoryService`), the stock commands of
 ADR 0006 `ReserveStock`, `ConfirmStockReservation`, `ReleaseStockReservation` (Kafka, sent by order-service's outbox
 through `order-outbox-cdc`; consumers `ReserveStockConsumer`, `ConfirmStockReservationConsumer`, `ReleaseStockReservationConsumer`) and a
-reservation-expire tick (EventBridge → SQS, every minute).
+reservation-expire tick (EventBridge → SQS, every minute). Also `MerchantMemberChanged` (stores-service's memberships, ADR 0008)
+into `merchant_member_access`, a local copy that is **not used yet** (*Member access projection*).
 Failed Kafka records go to `<topic>.DLT` (`KafkaErrorHandlingConfig`).
 Publishes the stock replies of ADR 0006 (`StockReserved`, `StockReservationRejected`, `StockReservationConfirmed`,
 `StockReservationConfirmationFailed`, `StockReservationReleased`, `StockReservationExpired`) through `outbox_events`;
@@ -27,11 +29,12 @@ heartbeat table `debezium_heartbeat`).
 | Layer | Package | Contains |
 |-------|---------|----------|
 | Domain (no Spring) | `domain/model` | `Inventory` (aggregate), `StockReservation` (aggregate), `StockReservationOrder` (order header, + `ReservationRejection`), `StockMovement` (audit entity) |
-| | `domain/enums`, `exception` | `ReservationStatus`, `StockMovementType`, `InventoryStatus`, `ProductStatus`, `ProductSkuStatus`, `OrderReservationStatus`, `LineRejectionReason`, `OrderRejectionReason`; `InsufficientStockException`, `InvalidQuantityException`, `InvalidReservation*`, `InvalidCatalogEventException`, `CatalogOwnershipMismatchException`, `InventoryNotOrderableException`, `InvalidMovementTypeException`, `InvalidStockCommandException`, `StockCommandOwnershipMismatchException` |
-| Application | `application/usecase/{inventory,reservation,movement}` | Inbound ports `XxxUseCase` |
+| | `domain/enums`, `exception` | `ReservationStatus`, `StockMovementType`, `InventoryStatus`, `ProductStatus`, `ProductSkuStatus`, `OrderReservationStatus`, `LineRejectionReason`, `OrderRejectionReason`, `MemberRole`; `InsufficientStockException`, `InvalidQuantityException`, `InvalidReservation*`, `InvalidCatalogEventException`, `CatalogOwnershipMismatchException`, `InventoryNotOrderableException`, `InvalidMovementTypeException`, `InvalidStockCommandException`, `StockCommandOwnershipMismatchException`, `InvalidMemberSnapshotException`, `MemberSnapshotMismatchException` |
+| Application | `application/usecase/{inventory,reservation,movement,access}` | Inbound ports `XxxUseCase` |
 | | `application/service` | `@UseCase` implementations (flat package), `@Transactional` here |
 | | `application/command`, `dto`, `repository`, `jobs` | `XxxCmd`, `XxxDto`, outbound ports |
 | | `application/event` | `StockReply` (reply payloads, plain values only), `OutboxMessage`, `StockReplyFactory` |
+| | `application/metrics` | `MemberProjectionMetrics` (outbound port; Micrometer adapter in `infrastructure/metrics`) |
 | | `application/config` | `@ConfigurationProperties` used by use cases (`ReservationExpiryProperties`, `ReservationProperties`) |
 | Infrastructure | `infrastructure/rest/{api,internal,dto,mapper,exception}` | Public controllers under `/v1/inventory/inventories`; internal controller under `/internal/v1/inventory/inventories` (`@Hidden`); `InventoryExceptionHandler` |
 | | `infrastructure/persistence/{entity,jpa}` | Adapters, entities, `SpringDataXxxRepository` (native SQL for stock updates) |
@@ -80,7 +83,7 @@ heartbeat table `debezium_heartbeat`).
   and the next tick retries it). `OutboxEventPersistenceAdapter` inserts the rows with `id = eventId` and **deletes
   them in the same transaction**: Debezium reads the INSERTs from the WAL, the table stays empty (ADR 0006).
   Payloads are plain JSON (`OutboxPayloadSerializer`: ISO instants, nulls written); never put typed ids in them.
-  The six reply schemas and the three command schemas are copied in `src/contractTest/resources/contracts/events` —
+  The six reply schemas, the three command schemas and `MerchantMemberChanged` are copied in `src/contractTest/resources/contracts/events` —
   keep them in sync.
 - **The command consumers only map and call** (`ReserveStockConsumer`, `ConfirmStockReservationConsumer`,
   `ReleaseStockReservationConsumer`; groups `inventory-reserve-stock`, `inventory-confirm-stock-reservation`,
@@ -103,8 +106,9 @@ heartbeat table `debezium_heartbeat`).
   `app.kafka.stock-commands.concurrency` (default 1). Worst case per poll: 5 × (20 s Hikari connection wait + 10 s
   transaction timeout + 1 s) + one 60 s backoff = 215 s < `max.poll.interval.ms` (300 s, Kafka default), so a slow
   database does not cause a rebalance (an argument from the settings; a DLT publish to an unreachable broker is outside
-  it: that record is retried, not lost). Raising the concurrency needs a larger pool: keep `3 × concurrency + 3` below
-  the Hikari pool (10), which also serves REST. With concurrency 1 a command that is being retried delays the other
+  it: that record is retried, not lost). Raising the concurrency needs a larger pool: keep `3 × concurrency + 4` (2
+  catalog listeners, the members listener, the expiry) below the Hikari pool (10), which also serves REST and the health
+  check: 1 is the most a pool of 10 allows. With concurrency 1 a command that is being retried delays the other
   partitions of its topic on that instance. Re-check the sum when a timeout, the pool wait or the backoff changes.
 - Expiry runs per inventory in its own transaction (`ExpireByInventoryTransaction`, `REQUIRES_NEW`) so one failure does not roll back others;
   `ExpireStockReservationService` catches any `RuntimeException` per inventory, logs `Reservation expiry failed for inventory {}` and continues
@@ -131,7 +135,8 @@ heartbeat table `debezium_heartbeat`).
 - New rows go through `insertIfAbsent` (`ON CONFLICT (store_id, sku) DO NOTHING`), sorted by SKU code.
 - **Rows are never deleted** (reservations and movements reference them without FKs). Removed SKUs become INACTIVE.
 - Status = orderable (BR-INV-08): `InventoryStatus.orderable(productStatus, skuStatus, present)`.
-- Error handling is the same for **every Kafka listener** (one `DefaultErrorHandler` bean, `KafkaErrorHandlingConfig`).
+- Error handling is one `DefaultErrorHandler` bean for **every Kafka listener** (`KafkaErrorHandlingConfig`), with one
+  exception for `MerchantMemberChanged` (*Member access projection*).
   Contract errors (`InvalidCatalogEventException`, `InvalidStockCommandException`, JSON errors,
   `DataIntegrityViolationException`) and ownership mismatches (`CatalogOwnershipMismatchException`,
   `StockCommandOwnershipMismatchException`) go to the DLT at once. Database connection failures are retried without
@@ -146,6 +151,47 @@ heartbeat table `debezium_heartbeat`).
   `KafkaErrorHandlingConfigTest` and that IT green.
 - Products whose rows span several merchants or stores fail the ownership check on every event (DLT): check with
   `SELECT store_product_id FROM inventories GROUP BY 1 HAVING count(DISTINCT merchant_id) > 1 OR count(DISTINCT store_id) > 1`.
+
+## Member access projection (`merchant_member_access`, ADR 0008)
+
+**Nothing reads it yet**: no REST call checks who is calling until the next step (workspace
+`architecture/plans/store-staff-auth.md` §12, step 11). The same goes for `stock_movements.actor_user_id` (V7): always NULL.
+
+- `MerchantMemberChangedConsumer` (group `inventory-merchant-member-changed`, 5 records per poll, 1 thread) →
+  `MerchantMemberMapping` (checks JSON types itself, no coercion; the record key must be the member id) →
+  `ApplyMemberSnapshotService`: one row per member, written only when the snapshot's **version is higher** and the merchant and
+  user are the same. A redelivered, replayed or older snapshot is skipped.
+- **Rows are never deleted.** A REMOVED member keeps its row (inactive, no stores), so an old ACTIVE snapshot cannot restore
+  access. A REMOVED snapshot is never refused for its `allStores` or `storeIds`.
+- Another merchant or user for a stored member (`MemberSnapshotMismatchException`), a record that breaks the contract
+  (`InvalidMemberSnapshotException`) and a second member for the same user and merchant (unique constraint) go to
+  `MerchantMemberChanged.DLT` at once. That topic is shared with order-service: filter on the header
+  `kafka_dlt-original-consumer-group`.
+- **A timeout or deadlock on this topic is retried without limit** (`MemberFailureKind.TRANSIENT`, by SQL state), unlike on
+  every other topic: a dead-lettered removal would leave the access open. While a record waits, so do this instance's other
+  member updates.
+- **The member's user id is never logged**, nor put in the MDC or an exception. That is why the consumer replaces a JSON error
+  (Jackson quotes the payload) without a cause, the pool sets `logServerErrorDetail=false` (no row values in **any** database
+  error of this service; the constraint name stays) and `kafkaProducerListener` does not print a record whose send fails.
+  `MemberSnapshotLogLeakTest` guards it, and `MemberProjectionSqlIT` the constraint error. Flyway has its own connection, without that setting: a migration that touches member
+  data must not be able to fail with row values.
+- `MERCHANT_MEMBERS_ENABLED=false` freezes the copy (a WARN at startup says so). Never turn it off once access is checked
+  against it: removed members would keep their access.
+- Poll sizing: 5 × (20 s pool wait + 5 s transaction) + 60 s backoff = 185 s < 300 s.
+
+## Health, metrics and alerts
+
+Actuator exposes `health` and `metrics` on port 9058 only (`management.server.port`); nothing of it exists on 8058. It has **no
+authentication**: keep the port off the public network (the gateway never routes `/actuator`). With the database down, health
+answers DOWN after up to 20 s (the pool's connection wait): give a probe a longer timeout and never restart the service on it.
+
+| Metric (`inventory.access.projection.*`) | Counts | Alert (no backend yet, workspace open question 70) |
+|---|---|---|
+| `applied`, `skipped` | snapshots stored; already stored or older | – |
+| `failed{kind}` | every failed attempt; `CONNECTION`, `TRANSIENT` or `OTHER` | rising for 5 min: member updates are waiting, a removed member keeps access |
+| `dead_lettered` | records sent to `MerchantMemberChanged.DLT` | any: that member's row is out of date until it is published again |
+
+Also alert on the lag of group `inventory-merchant-member-changed` (> 60 s).
 
 ## Logging (MDC)
 
@@ -162,7 +208,7 @@ heartbeat table `debezium_heartbeat`).
   from the browser's `X-Request-Id`; without a valid header it is `topic-partition-offset`. Either way it is the same on
   every retry; the DLT recoverer (`KafkaErrorHandlingConfig`) reopens `KafkaMdc` so the DLT line carries it too (not
   the payload ids: for a command the order id is on the consumer's own lines, and in `key=` if the producer keyed by it). The
-  error handler's own retry lines have no MDC. Tests use a real `MdcPropagation` (`support/TestMdc`), not a mock.
+  error handler's own retry lines have no MDC, except the WARN per failed `MerchantMemberChanged` attempt. Tests use a real `MdcPropagation` (`support/TestMdc`), not a mock.
 - SQS listeners open an `MdcScope` with `requestId`/`sqsMessageId`; loops over independent units (e.g. expiry per inventory)
   open a nested scope per unit, with the `catch` **inside** the scope (a try-with-resources `catch` runs after `close()`).
 - In application code only `MdcScope` writes the MDC (the oms-core filter/interceptor manage their own keys); the domain never does. A new executor or `@Async`
@@ -176,7 +222,7 @@ heartbeat table `debezium_heartbeat`).
 4. **Audit**: write a `StockMovement` with the right `StockMovementType`, `reference_type` and `reference_id` for every quantity change.
 5. **Entry point**: REST controller or a consumer in `infrastructure/message`. Consumers map the external DTO to a command and must be **idempotent** (Kafka delivery is at-least-once).
 6. **Errors**: map in `InventoryExceptionHandler` (extends `oms-core` `GlobalExceptionHandler`).
-7. **Migration**: `src/main/resources/db/migration/V<next>__<what>.sql` (latest is `V5`); every table has `merchant_id`.
+7. **Migration**: `src/main/resources/db/migration/V<next>__<what>.sql` (latest is `V7`); every table has `merchant_id`.
    Exception: `inventory.debezium_heartbeat` belongs to the connector setup (`development` repo SQL script) and has no
    `merchant_id`. It is not managed by Flyway today: do not add a migration for it while the `development` script creates
    it (moving it is open question 55 in oms-workspace). Events go through `outbox_events`; a new table that must reach
@@ -190,7 +236,7 @@ heartbeat table `debezium_heartbeat`).
 - **Integration tests** (`src/integrationTest`, Gradle suite `integrationTest`, Docker needed): Testcontainers
   `postgres:16-alpine`, Flyway V1..Vn, the JPA slice with the persistence adapters and the stock command services
   (`support/PostgresIT`; no Kafka/SQS). They cover the native SQL, constraints, JSONB, `FOR UPDATE`, lock timeouts and
-  races, transaction timeouts, and the outbox as Debezium would see it in the WAL (a `test_decoding` slot, `support/WalSlot`; the container runs with `wal_level=logical`) (`StockSqlIT`, `StockCommandsIT`, `StockConcurrencyIT`, `StockCommandTransactionIT`, `OutboxSqlIT`, `StockRepliesIT`, `OutboxFailureIT`), the command consumers on the real use cases (`StockCommandConsumersIT`: JSON record in, rows and the reply in the WAL out) and the real timeout exceptions against the Kafka error handler (`StockCommandErrorClassificationIT`). Not covered by any automated test (no broker): that the listener container applies the `@KafkaListener` settings and the error handler bean, the deserializers, DLT publishing and topic creation — check by hand with `kafka-console-producer` on the local stack after a change there. Run: `./gradlew integrationTest`; CI job `Integration tests`
+  races, transaction timeouts, and the outbox as Debezium would see it in the WAL (a `test_decoding` slot, `support/WalSlot`; the container runs with `wal_level=logical`) (`StockSqlIT`, `StockCommandsIT`, `StockConcurrencyIT`, `StockCommandTransactionIT`, `OutboxSqlIT`, `StockRepliesIT`, `OutboxFailureIT`), the command consumers on the real use cases (`StockCommandConsumersIT`: JSON record in, rows and the reply in the WAL out), the real timeout exceptions against the Kafka error handler (`StockCommandErrorClassificationIT`), the membership projection (`MemberProjectionSqlIT`, `MerchantMemberChangedConsumerIT`) and the two ports (`ManagementPortIT`: a small web context on random ports, no database). Not covered by any automated test (no broker): that the listener container applies the `@KafkaListener` settings and the error handler bean, the deserializers, DLT publishing and topic creation — check by hand with `kafka-console-producer` after a change there, on a **separate** Kafka, Postgres and LocalStack: the consumer groups are literals, so a second instance on the shared local stack would take records from the running service and commit its offsets. Override the bootstrap servers, `SPRING_DATASOURCE_URL` **and** `SPRING_FLYWAY_URL`, `AWS_ENDPOINT` **and** `SPRING_CLOUD_AWS_ENDPOINT`, and both ports. Run: `./gradlew integrationTest`; CI job `Integration tests`
   (not a required check yet). Any change to native SQL or locking needs an IT here.
 
 ## Git workflow
@@ -205,7 +251,8 @@ CI and releases use the pinned `coreVersion` (`gradle.properties`) from GitHub P
 change: merge it into oms-core `master` with its `version` bumped (published automatically), then bump `coreVersion` in a PR. Without `../oms-core` a local build needs
 `gpr.user`/`gpr.key` (classic token, `read:packages`) in `~/.gradle/gradle.properties`. Never merge an `-rc` pin (`core-pin` check).
 Infra from the `development` repo (Postgres, Kafka, LocalStack with SQS queue + EventBridge rule via Terraform).
-`./gradlew bootRun --args='--spring.profiles.active=localdev'` → Swagger at `http://localhost:8058/swagger-ui.html`.
+`./gradlew bootRun --args='--spring.profiles.active=localdev'` → Swagger at `http://localhost:8058/swagger-ui.html`,
+health at `http://localhost:9058/actuator/health`.
 Profile `core` is always included (`spring.profiles.include` in `application.yaml`): the springdoc and AWS client settings
 (`aws.region`, `endpoint`, `access-key`, `secret-key`) come from oms-core's `application-core.yaml`, so the OpenAPI JSON is at
 `/api-docs`. A profile file wins over `application.yaml`: override those values with an environment variable or in
@@ -213,7 +260,7 @@ Profile `core` is always included (`spring.profiles.include` in `application.yam
 
 ## Known gaps (do not assume these work)
 
-- Kafka DLT topics (`ProductCreated.DLT`, `ProductUpdated.DLT`, `ReserveStock.DLT`, `ConfirmStockReservation.DLT`, `ReleaseStockReservation.DLT`) have no alerting and no replay tool; records there are only visible as an ERROR log (oms-workspace open question 17). **A stock command in a DLT gets no reply**: order-service's saga notices by its timeout (a reserve) or keeps re-sending (a confirm or release, with an alert from attempt 3; ADR 0006, 0007). SQS `reservation-expire` has no DLQ.
+- Kafka DLT topics (`ProductCreated.DLT`, `ProductUpdated.DLT`, `ReserveStock.DLT`, `ConfirmStockReservation.DLT`, `ReleaseStockReservation.DLT`, `MerchantMemberChanged.DLT`) have no alerting and no replay tool; records there are only visible as an ERROR log, and for `MerchantMemberChanged.DLT` also in the metric `dead_lettered` (oms-workspace open question 17). **A stock command in a DLT gets no reply**: order-service's saga notices by its timeout (a reserve) or keeps re-sending (a confirm or release, with an alert from attempt 3; ADR 0006, 0007). SQS `reservation-expire` has no DLQ.
 - The command topics' producer is order-service (`PlaceCheckout` still off until its go-live gates): no end-to-end test runs both services yet; the consumers are tested with unit and integration tests and with messages sent by hand. order-service deduplicates the replies by its order state, not by `causationId` (ADR 0006 obligation 4, amended 2026-11-22), so a re-published reply needs nothing special here. Locally Kafka has no ACLs; in production only order-service may write the command topics (ADR 0006).
 - The internal `POST /internal/v1/inventory/inventories` (`CreateInventoryService`, kept for support, no caller today) bypasses the catalog version gate and creates **INACTIVE** rows (not orderable, BR-INV-08). Such a row becomes orderable only through a later `ProductUpdated` of that product, and only if the request's `productId` owns the SKU in the catalog (otherwise the sync skips it as claimed by another product and it stays INACTIVE); `ProductCreated` (also from a DLT replay) never changes an existing row, so support makes it sellable by changing the product in stores-service. A row in another merchant or store makes every later event of that product go to the DLT. It inserts in request order (not sorted by SKU), so it can deadlock with the sync; Postgres aborts one side and the sync is retried. Stock can still be adjusted on an INACTIVE row (BR-INV-10).
 - Replies are published only while the connector's slot exists: rows written before the slot was created, or while it was lost, are never published (the outbox is always empty, nothing to re-read).

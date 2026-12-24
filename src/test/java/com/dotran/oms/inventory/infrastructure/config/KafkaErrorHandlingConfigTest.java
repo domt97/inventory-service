@@ -1,5 +1,6 @@
 package com.dotran.oms.inventory.infrastructure.config;
 
+import com.dotran.oms.inventory.application.metrics.MemberProjectionMetrics;
 import com.dotran.oms.inventory.support.TestMdc;
 import com.dotran.oms.inventory.domain.exception.CatalogOwnershipMismatchException;
 import com.dotran.oms.inventory.domain.exception.InvalidCatalogEventException;
@@ -39,6 +40,7 @@ class KafkaErrorHandlingConfigTest {
     @Mock private ConsumerRecordRecoverer deadLetter;
     @Mock private Consumer<?, ?> consumer;
     @Mock private MessageListenerContainer container;
+    @Mock private MemberProjectionMetrics memberMetrics;
 
     private final ConsumerRecord<String, String> record = new ConsumerRecord<>("ProductUpdated", 0, 42L, "key", "value");
 
@@ -46,7 +48,7 @@ class KafkaErrorHandlingConfigTest {
         ExponentialBackOffWithMaxRetries backOff = KafkaErrorHandlingConfig.backOff();
         backOff.setInitialInterval(1L);
         backOff.setMaxInterval(1L);
-        return KafkaErrorHandlingConfig.errorHandler(deadLetter, backOff, TestMdc.propagation());
+        return KafkaErrorHandlingConfig.errorHandler(deadLetter, backOff, TestMdc.propagation(), memberMetrics);
     }
 
     /** Wraps like the listener container does, so classification has to look at the cause. */
@@ -100,7 +102,7 @@ class KafkaErrorHandlingConfigTest {
     @Test
     @DisplayName("a database connection failure is retried without limit (never sent to the dead-letter topic)")
     void connectionFailure_neverRecovered() {
-        DefaultErrorHandler handler = KafkaErrorHandlingConfig.errorHandler(deadLetter, KafkaErrorHandlingConfig.backOff(), TestMdc.propagation());
+        DefaultErrorHandler handler = KafkaErrorHandlingConfig.errorHandler(deadLetter, KafkaErrorHandlingConfig.backOff(), TestMdc.propagation(), memberMetrics);
         handler.setBackOffFunction((r, e) -> KafkaErrorHandlingConfig.isConnectionFailure(e) ? new FixedBackOff(0L, FixedBackOff.UNLIMITED_ATTEMPTS) : null);
         Exception failure = wrapped(new CannotCreateTransactionException("db down", new CannotGetJdbcConnectionException("refused")));
 

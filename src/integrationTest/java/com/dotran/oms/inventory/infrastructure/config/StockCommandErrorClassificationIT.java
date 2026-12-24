@@ -2,6 +2,7 @@ package com.dotran.oms.inventory.infrastructure.config;
 
 import com.dotran.oms.core.logging.MdcPropagation;
 import com.dotran.oms.inventory.application.config.ReservationProperties;
+import com.dotran.oms.inventory.application.metrics.MemberProjectionMetrics;
 import com.dotran.oms.inventory.application.service.ConfirmStockReservationService;
 import com.dotran.oms.inventory.application.service.ReserveStockService;
 import com.dotran.oms.inventory.support.PostgresIT;
@@ -134,7 +135,8 @@ class StockCommandErrorClassificationIT extends PostgresIT {
         backOff.setInitialInterval(1L);
         backOff.setMaxInterval(1L);
         DefaultErrorHandler handler = KafkaErrorHandlingConfig.errorHandler(
-                (record, exception) -> deadLettered.incrementAndGet(), backOff, mdcPropagation);
+                (record, exception) -> deadLettered.incrementAndGet(), backOff, mdcPropagation,
+                mock(MemberProjectionMetrics.class));
         ConsumerRecord<String, String> record = new ConsumerRecord<>("ConfirmStockReservation", 0, 7L, "key", "value");
         Consumer<?, ?> consumer = mock(Consumer.class);
         MessageListenerContainer container = mock(MessageListenerContainer.class);
