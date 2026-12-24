@@ -22,6 +22,10 @@ spring:
       idle-timeout: 30000
       connection-timeout: 20000
       max-lifetime: 1800000
+      data-source-properties:
+        # Without the server's DETAIL, a constraint error names the constraint and never the row's values: a membership
+        # snapshot that breaks one would otherwise print the member's user id in the log.
+        logServerErrorDetail: false
 
   jpa:
     open-in-view: false
@@ -35,6 +39,8 @@ spring:
           batch_size: 50
 
   flyway:
+    # Its own connection, without logServerErrorDetail=false: a migration that touches member data must not be able to
+    # fail with row values in the message.
     enabled: true
     validate-on-migrate: true
     baseline-on-migrate: true
@@ -69,17 +75,24 @@ aws:
 app:
   kafka:
     # Replication factor of the dead-letter topics (ProductCreated.DLT, ProductUpdated.DLT, ReserveStock.DLT,
-    # ConfirmStockReservation.DLT, ReleaseStockReservation.DLT); 3 in production.
+    # ConfirmStockReservation.DLT, ReleaseStockReservation.DLT, MerchantMemberChanged.DLT); 3 in production.
     dlt-replicas: ${KAFKA_DLT_REPLICAS:1}
     stock-commands:
       # Listener threads per command topic (ReserveStock, ConfirmStockReservation, ReleaseStockReservation; 6 partitions
-      # each). Every thread can hold a database connection, next to 2 catalog listeners and the expiry sweep: keep
-      # 3 x concurrency + 3 below the Hikari pool (10), which also serves REST. With 1, a command that is being retried
-      # delays the other partitions of its topic on this instance.
+      # each). Every thread can hold a database connection, next to 2 catalog listeners, the members listener and the
+      # expiry sweep: keep 3 x concurrency + 4 below the Hikari pool (10), which also serves REST and the health check.
+      # So 1 is the most a pool of 10 allows. With 1, a command that is being retried delays the other partitions of its
+      # topic on this instance.
       # The listeners poll 5 records at a time (max.poll.records on @KafkaListener): 5 x (20 s connection wait + 10 s
       # transaction timeout + 1 s) + a 60 s backoff = 215 s, under max.poll.interval.ms (300 s), so a slow database
       # does not cause a rebalance. Re-check that sum when one of those settings changes.
       concurrency: ${STOCK_COMMANDS_CONCURRENCY:1}
+    merchant-members:
+      # The copy of stores-service's memberships (MerchantMemberChanged, ADR 0008). false freezes it: new and removed
+      # members are not seen (a WARN at startup says so).
+      # One thread, 5 records per poll: 5 x (20 s connection wait + 5 s transaction timeout) + a 60 s backoff = 185 s,
+      # under max.poll.interval.ms (300 s). Re-check that sum when one of those settings changes.
+      enabled: ${MERCHANT_MEMBERS_ENABLED:true}
   reservation-expiry:
     # Reservations expired per page of the sweep.
     batch-size: ${RESERVATION_EXPIRY_BATCH_SIZE:500}
@@ -105,6 +118,15 @@ app:
     title: Inventory Service API
     version: v1
     description: Inventory service REST API
+
+# Health and metrics on their own port, never on 8058. Keep it off the public network: it has no authentication.
+management:
+  server:
+    port: ${MANAGEMENT_SERVER_PORT:9058}
+  endpoints:
+    web:
+      exposure:
+        include: health,metrics
 
 logging:
   pattern:

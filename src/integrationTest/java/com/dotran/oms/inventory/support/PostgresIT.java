@@ -1,6 +1,7 @@
 package com.dotran.oms.inventory.support;
 
 import com.dotran.oms.inventory.application.config.ReservationProperties;
+import com.dotran.oms.inventory.application.service.ApplyMemberSnapshotService;
 import com.dotran.oms.inventory.application.service.ConfirmStockReservationService;
 import com.dotran.oms.inventory.application.service.ExpireByInventoryTransaction;
 import com.dotran.oms.inventory.application.service.ReleaseStockReservationService;
@@ -83,7 +84,7 @@ public abstract class PostgresIT {
     @BeforeEach
     void truncate() {
         jdbc.execute("TRUNCATE TABLE outbox_events, stock_movements, stock_reservations, stock_reservation_orders, inventories, "
-                + "product_catalog_versions");
+                + "product_catalog_versions, merchant_member_access");
     }
 
     /** Inserts an inventory row and returns its id. */
@@ -117,7 +118,7 @@ public abstract class PostgresIT {
     })
     @EnableConfigurationProperties(ReservationProperties.class)
     @Import({ReserveStockService.class, ConfirmStockReservationService.class, ReleaseStockReservationService.class,
-            ExpireByInventoryTransaction.class, StockReplyFactory.class, MdcProperties.class, MdcPropagation.class})
+            ExpireByInventoryTransaction.class, ApplyMemberSnapshotService.class, StockReplyFactory.class, MdcProperties.class, MdcPropagation.class})
     static class Config {
 
         @Bean

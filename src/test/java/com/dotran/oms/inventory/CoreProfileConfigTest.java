@@ -35,6 +35,28 @@ class CoreProfileConfigTest {
     }
 
     @Test
+    @DisplayName("actuator: health and metrics only, on port 9058, never on the REST port")
+    void managementSettings() {
+        runner.run(context -> {
+            Environment env = context.getEnvironment();
+            assertThat(env.getProperty("management.server.port")).isEqualTo("9058");
+            assertThat(env.getProperty("server.port")).isEqualTo("8058");
+            assertThat(env.getProperty("management.endpoints.web.exposure.include")).isEqualTo("health,metrics");
+        });
+    }
+
+    @Test
+    @DisplayName("the members listener is on by default, and database errors come without row values")
+    void memberSettings() {
+        runner.run(context -> {
+            Environment env = context.getEnvironment();
+            assertThat(env.getProperty("app.kafka.merchant-members.enabled")).isEqualTo("true");
+            assertThat(env.getProperty("spring.datasource.hikari.data-source-properties.logServerErrorDetail"))
+                    .isEqualTo("false");
+        });
+    }
+
+    @Test
     @DisplayName("the service's own settings are still read from application.yaml")
     void serviceSettingsAreKept() {
         runner.run(context -> {
