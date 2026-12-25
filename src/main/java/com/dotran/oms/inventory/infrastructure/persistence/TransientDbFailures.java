@@ -17,7 +17,8 @@ public final class TransientDbFailures {
     /**
      * By SQL state, never by Spring's exception class: a 55P03 on plain JDBC is an {@code UncategorizedSQLException}.
      * A passed deadline is a {@link TransactionTimedOutException} on plain JDBC and Hibernate's own
-     * {@code TransactionException} on the first statement of the transaction, which runs on Hibernate.
+     * {@code TransactionException} on the first statement of the transaction, which runs on Hibernate. The same Hibernate
+     * exception is what remains of a connection that died under a transaction (its rollback fails too): transient as well.
      */
     public static boolean isTransient(Throwable exception) {
         for (Throwable cause = exception; cause != null; cause = cause.getCause()) {

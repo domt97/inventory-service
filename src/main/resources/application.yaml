@@ -17,7 +17,8 @@ spring:
     password: postgres
 
     hikari:
-      maximum-pool-size: 10
+      # 3 x stock-commands.concurrency + 4 + availability.permits + 3 (see app.kafka.stock-commands); checked at startup.
+      maximum-pool-size: 14
       minimum-idle: 5
       idle-timeout: 30000
       connection-timeout: 20000
@@ -26,6 +27,9 @@ spring:
         # Without the server's DETAIL, a constraint error names the constraint and never the row's values: a membership
         # snapshot that breaks one would otherwise print the member's user id in the log.
         logServerErrorDetail: false
+        # Seconds. Ends a statement on a connection whose network is gone: the other timeouts ask the server to cancel, which
+        # needs the network. Must stay above every statement timeout below, and it is part of the listeners' poll sums.
+        socketTimeout: 15
 
   jpa:
     open-in-view: false
@@ -74,8 +78,8 @@ aws:
 
 oms:
   # Access tokens (ADR 0008, oms-core OmsSecurity, SecurityConfig). /v1 needs a user token except the anonymous-paths, and
-  # StockAccessGuard decides the store; /internal needs a service token (audience oms-internal) of one of
-  # app.security.internal-clients.
+  # StockAccessGuard decides the store; /internal needs a service token (audience oms-internal) of a client named
+  # for that path in app.security.internal-access.
   security:
     # No defaults: a missing setting fails the startup (localdev sets the local Keycloak in application-localdev.yaml).
     issuer-uri: ${OMS_SECURITY_ISSUER_URI}
@@ -91,9 +95,19 @@ oms:
 
 app:
   security:
-    # Who may call /internal (the token's azp): ops (support) only. A new caller must be added here first.
-    internal-clients:
-      - ops
+    # Who may call which /internal path (the token's azp). A path without an entry is refused for everybody; a new endpoint or
+    # caller must be added here first. A mistake here stops the startup (not with internal-mode OPEN).
+    internal-access:
+      # Support only.
+      - path: POST /internal/v1/inventory/inventories
+        clients: [ops]
+      - path: POST /internal/v1/inventory/availability
+        clients: [cart-service]
+  availability:
+    # Cart reads at once (1..4), and how long one more waits before its 503 (at most 1 s; cart-service gives the call 1.5 s).
+    # The permit is taken before a database connection. Part of the pool rule under kafka.stock-commands.
+    permits: 4
+    permit-wait: PT0.2S
   kafka:
     # Replication factor of the dead-letter topics (ProductCreated.DLT, ProductUpdated.DLT, ReserveStock.DLT,
     # ConfirmStockReservation.DLT, ReleaseStockReservation.DLT, MerchantMemberChanged.DLT); 3 in production.
@@ -101,18 +115,19 @@ app:
     stock-commands:
       # Listener threads per command topic (ReserveStock, ConfirmStockReservation, ReleaseStockReservation; 6 partitions
       # each). Every thread can hold a database connection, next to 2 catalog listeners, the members listener and the
-      # expiry sweep: keep 3 x concurrency + 4 below the Hikari pool (10), which also serves REST and the health check.
-      # So 1 is the most a pool of 10 allows. With 1, a command that is being retried delays the other partitions of its
+      # expiry sweep (4), the cart reads (availability.permits) and 3 for the other REST calls and the health check:
+      #   3 x concurrency + 4 + permits + 3 <= the Hikari pool (14). ConnectionBudgetCheck warns at startup if it is not.
+      # So 1 is the most a pool of 14 allows. With 1, a command that is being retried delays the other partitions of its
       # topic on this instance.
       # The listeners poll 5 records at a time (max.poll.records on @KafkaListener): 5 x (20 s connection wait + 10 s
-      # transaction timeout + 1 s) + a 60 s backoff = 215 s, under max.poll.interval.ms (300 s), so a slow database
-      # does not cause a rebalance. Re-check that sum when one of those settings changes.
+      # transaction timeout + 15 s socketTimeout + 1 s) + a 60 s backoff = 290 s, under max.poll.interval.ms (300 s), so a
+      # slow database does not cause a rebalance. Re-check that sum when one of those settings changes.
       concurrency: ${STOCK_COMMANDS_CONCURRENCY:1}
     merchant-members:
       # The copy of stores-service's memberships (MerchantMemberChanged, ADR 0008). false freezes it: new and removed
       # members are not seen (a WARN at startup says so).
-      # One thread, 5 records per poll: 5 x (20 s connection wait + 5 s transaction timeout) + a 60 s backoff = 185 s,
-      # under max.poll.interval.ms (300 s). Re-check that sum when one of those settings changes.
+      # One thread, 5 records per poll: 5 x (20 s connection wait + 5 s transaction timeout + 15 s socketTimeout) + a 60 s
+      # backoff = 260 s, under max.poll.interval.ms (300 s). Re-check that sum when one of those settings changes.
       enabled: ${MERCHANT_MEMBERS_ENABLED:true}
   reservation-expiry:
     # Reservations expired per page of the sweep.
@@ -129,7 +144,8 @@ app:
     max-lines: ${RESERVATION_MAX_LINES:100}
     # Clock skew accepted by the stale-command check (BR-INV-11); shorter than ttl.
     clock-skew-tolerance: ${RESERVATION_CLOCK_SKEW_TOLERANCE:PT30S}
-    # SET LOCAL lock_timeout / statement_timeout of a command transaction; must be lock < statement < transaction.
+    # SET LOCAL lock_timeout / statement_timeout of a command transaction; must be lock < statement < transaction, and
+    # statement below the pool's socketTimeout (15 s).
     lock-timeout: ${RESERVATION_LOCK_TIMEOUT:PT3S}
     statement-timeout: ${RESERVATION_STATEMENT_TIMEOUT:PT5S}
     # Also read by @Transactional(timeoutString) of the reserve / confirm / release use cases.

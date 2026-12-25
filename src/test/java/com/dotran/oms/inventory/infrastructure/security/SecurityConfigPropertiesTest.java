@@ -9,11 +9,13 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.core.env.StandardEnvironment;
 import org.springframework.core.env.SystemEnvironmentPropertySource;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalStateException;
+import static org.assertj.core.api.Assertions.tuple;
 
 /**
  * The committed security settings (application.yaml), checked in {@code ./gradlew test} because the integration job is
@@ -63,10 +65,15 @@ class SecurityConfigPropertiesTest {
     }
 
     @Test
-    @DisplayName("who may call /internal: ops")
-    void internalClients() {
-        runner.run(context -> assertThat(Binder.get(context.getEnvironment()).bind("app.security",
-                SecurityConfig.InternalAccess.class).get().getInternalClients()).containsExactly("ops"));
+    @DisplayName("who may call which /internal path: the create ops only, the availability cart-service only")
+    void internalAccess() {
+        runner.run(context -> {
+            InternalAccess access = Binder.get(context.getEnvironment()).bind("app.security", InternalAccess.class).get();
+            assertThat(access.getInternalAccess()).extracting(InternalAccess.Entry::getPath, InternalAccess.Entry::getClients)
+                    .containsExactly(tuple("POST /internal/v1/inventory/inventories", List.of("ops")),
+                            tuple("POST /internal/v1/inventory/availability", List.of("cart-service")));
+            assertThat(access.rules()).hasSize(2);
+        });
     }
 
     @Test
@@ -80,11 +87,47 @@ class SecurityConfigPropertiesTest {
     }
 
     @Test
-    @DisplayName("no client, or a blank one, stops the startup")
-    void clientListRequired() {
-        for (List<String> clients : List.of(List.<String>of(), List.of("ops", " "))) {
-            assertThatIllegalStateException().isThrownBy(() -> new InternalClientRule(clients))
-                    .withMessageContaining("app.security.internal-clients");
+    @DisplayName("a wrong client list stops the startup and names the path or the setting")
+    void wrongAccess() {
+        String path = "POST /internal/v1/inventory/availability";
+        assertThatIllegalStateException().isThrownBy(access()::rules).withMessageContaining("at least one entry");
+        for (List<String> clients : Arrays.asList(null, List.<String>of(), List.of("ops", " "))) {
+            assertThatIllegalStateException().isThrownBy(access(entry(path, clients))::rules).withMessageContaining(path);
         }
+        for (String wrong : Arrays.asList(null, "", "/internal/v1/inventory/availability", "POTS /internal/v1/inventory/availability",
+                "post /internal/v1/inventory/availability", "POST /v1/inventory/availability", "POST /internal/**",
+                "POST  /internal/v1/inventory/availability", "POST /internal/v1/inventory/availability ")) {
+            assertThatIllegalStateException().as(String.valueOf(wrong))
+                    .isThrownBy(access(entry(wrong, List.of("ops")))::rules).withMessageContaining("must be");
+        }
+        assertThatIllegalStateException()
+                .isThrownBy(access(entry(path, List.of("ops")), entry(path, List.of("cart-service")))::rules)
+                .withMessageContaining("twice");
+    }
+
+    @Test
+    @DisplayName("the former app.security.internal-clients stops the startup, unless it is blank")
+    void formerSetting() {
+        InternalAccess access = access(entry("POST /internal/v1/inventory/availability", List.of("cart-service")));
+        access.setInternalClients(List.of("order-service"));
+        assertThatIllegalStateException().isThrownBy(access::rules)
+                .withMessageContaining("app.security.internal-clients is no longer read");
+        for (List<String> blank : List.of(List.<String>of(), List.of(" "))) {
+            access.setInternalClients(blank);
+            assertThat(access.rules()).hasSize(1);
+        }
+    }
+
+    private static InternalAccess access(InternalAccess.Entry... entries) {
+        InternalAccess access = new InternalAccess();
+        access.setInternalAccess(List.of(entries));
+        return access;
+    }
+
+    private static InternalAccess.Entry entry(String path, List<String> clients) {
+        InternalAccess.Entry entry = new InternalAccess.Entry();
+        entry.setPath(path);
+        entry.setClients(clients);
+        return entry;
     }
 }

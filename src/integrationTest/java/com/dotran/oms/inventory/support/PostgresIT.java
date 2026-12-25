@@ -7,7 +7,10 @@ import com.dotran.oms.inventory.application.service.AdjustStockService;
 import com.dotran.oms.inventory.application.service.GetStockMovementService;
 import com.dotran.oms.inventory.application.service.LoadInventoryService;
 import com.dotran.oms.inventory.application.service.access.StockAccessGuard;
+import com.dotran.oms.inventory.application.config.AvailabilityProperties;
 import com.dotran.oms.inventory.application.config.ReservationProperties;
+import com.dotran.oms.inventory.application.metrics.AvailabilityMetrics;
+import com.dotran.oms.inventory.application.service.GetAvailabilityService;
 import com.dotran.oms.inventory.application.service.ApplyMemberSnapshotService;
 import com.dotran.oms.inventory.application.service.ConfirmStockReservationService;
 import com.dotran.oms.inventory.application.service.ExpireByInventoryTransaction;
@@ -62,7 +65,9 @@ public abstract class PostgresIT {
             .withPassword("postgres")
             // wal_level=logical: the outbox ITs read the WAL with a test_decoding slot (WalSlot), as Debezium would.
             // withCommand replaces the image default, so keep fsync=off.
-            .withCommand("postgres", "-c", "fsync=off", "-c", "wal_level=logical");
+            .withCommand("postgres", "-c", "fsync=off", "-c", "wal_level=logical",
+                    // AvailabilityIT counts the statements of one read
+                    "-c", "shared_preload_libraries=pg_stat_statements");
 
     static {
         // Started once per JVM, stopped by Testcontainers' Ryuk at the end of the run.
@@ -114,6 +119,16 @@ public abstract class PostgresIT {
                 merchantId, role, "OWNER".equals(role), ids);
     }
 
+    /** Runs {@code work} while the database process is frozen: connections stay open and nothing answers, like a dead network. */
+    protected static void whileFrozen(Runnable work) {
+        POSTGRES.getDockerClient().pauseContainerCmd(POSTGRES.getContainerId()).exec();
+        try {
+            work.run();
+        } finally {
+            POSTGRES.getDockerClient().unpauseContainerCmd(POSTGRES.getContainerId()).exec();
+        }
+    }
+
     protected long quantity(UUID inventoryId) {
         return jdbc.queryForObject("SELECT quantity FROM inventories WHERE id = ?", Long.class, inventoryId);
     }
@@ -132,10 +147,10 @@ public abstract class PostgresIT {
             "com.dotran.oms.inventory.infrastructure.mapper",
             "com.dotran.oms.inventory.common.mapper"
     })
-    @EnableConfigurationProperties(ReservationProperties.class)
+    @EnableConfigurationProperties({ReservationProperties.class, AvailabilityProperties.class})
     @Import({ReserveStockService.class, ConfirmStockReservationService.class, ReleaseStockReservationService.class,
             ExpireByInventoryTransaction.class, ApplyMemberSnapshotService.class,
-            StockAccessGuard.class, AdjustStockService.class, LoadInventoryService.class, GetStockMovementService.class,
+            StockAccessGuard.class, AdjustStockService.class, GetAvailabilityService.class, LoadInventoryService.class, GetStockMovementService.class,
             InventoryMapperImpl.class, StockMovementMapperImpl.class, StockReplyFactory.class, MdcProperties.class, MdcPropagation.class})
     static class Config {
 
@@ -155,6 +170,12 @@ public abstract class PostgresIT {
                 @Override
                 public void forbidden() {
                 }
+            };
+        }
+
+        @Bean
+        AvailabilityMetrics availabilityMetrics() {
+            return () -> {
             };
         }
 

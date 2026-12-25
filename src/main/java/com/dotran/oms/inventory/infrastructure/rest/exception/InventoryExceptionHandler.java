@@ -2,6 +2,7 @@ package com.dotran.oms.inventory.infrastructure.rest.exception;
 
 import com.dotran.oms.core.rest.ErrorResponse;
 import com.dotran.oms.core.rest.GlobalExceptionHandler;
+import com.dotran.oms.inventory.application.service.AvailabilityBusyException;
 import com.dotran.oms.inventory.domain.exception.IdempotencyKeyReusedException;
 import com.dotran.oms.inventory.domain.exception.InsufficientStockException;
 import com.dotran.oms.inventory.domain.exception.InvalidQuantityException;
@@ -51,7 +52,8 @@ public class InventoryExceptionHandler extends GlobalExceptionHandler {
     }
 
     /**
-     * A lock wait or deadline that ran out, on any endpoint: 503 and try again. Any other database failure stays oms-core's 500.
+     * A lock wait or deadline that ran out, or a connection that died under a transaction, on any endpoint: 503 and try again. Any
+     * other database failure, such as no connection at all, stays oms-core's 500.
      * {@link PersistenceException} too: a call on the {@code EntityManager} itself (the refresh of an adjust) is not translated
      * to Spring's exceptions, only those through a Spring Data repository or {@code JdbcTemplate} are.
      */
@@ -65,6 +67,21 @@ public class InventoryExceptionHandler extends GlobalExceptionHandler {
                 .body(ErrorResponse.builder()
                         .error("Busy, try again")
                         .code(STOCK_BUSY)
+                        .timestamp(Instant.now())
+                        .status(HttpStatus.SERVICE_UNAVAILABLE.value())
+                        .path(request.getRequestURI())
+                        .build());
+    }
+
+    /** Too many cart reads at once (ADR 0011): 503 {@code AVAILABILITY_BUSY} with {@code Retry-After}; one INFO line. */
+    @ExceptionHandler(AvailabilityBusyException.class)
+    public ResponseEntity<ErrorResponse> availabilityBusy(AvailabilityBusyException ex, HttpServletRequest request) {
+        log.info("Availability read refused: no permit");
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .header(HttpHeaders.RETRY_AFTER, String.valueOf(AvailabilityBusyException.RETRY_AFTER_SECONDS))
+                .body(ErrorResponse.builder()
+                        .error(ex.getMessage())
+                        .code(AvailabilityBusyException.CODE)
                         .timestamp(Instant.now())
                         .status(HttpStatus.SERVICE_UNAVAILABLE.value())
                         .path(request.getRequestURI())

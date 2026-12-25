@@ -1,5 +1,6 @@
 package com.dotran.oms.inventory;
 
+import com.dotran.oms.inventory.infrastructure.metrics.MicrometerAvailabilityMetrics;
 import com.dotran.oms.inventory.infrastructure.metrics.MicrometerStockAccessMetrics;
 import com.dotran.oms.inventory.infrastructure.security.SecurityConfig;
 import org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration;
@@ -42,6 +43,7 @@ class ManagementPortIT {
             FlywayAutoConfiguration.class, KafkaAutoConfiguration.class, SqsAutoConfiguration.class,
             UserDetailsServiceAutoConfiguration.class})
     @Import({InventoryExceptionHandler.class, MicrometerMemberProjectionMetrics.class, MicrometerStockAccessMetrics.class,
+            MicrometerAvailabilityMetrics.class,
             SecurityConfig.class})
     static class App {
     }
@@ -69,7 +71,7 @@ class ManagementPortIT {
             assertThat(get(managementPort, "/actuator/metrics/inventory.access.projection." + metric).statusCode())
                     .as(metric).isEqualTo(200);
         }
-        for (String metric : new String[]{"inventory.access.denied", "inventory.security.denied", "security.jwks.fetch.failures"}) {
+        for (String metric : new String[]{"inventory.access.denied", "inventory.security.denied", "inventory.availability.refused", "security.jwks.fetch.failures"}) {
             assertThat(get(managementPort, "/actuator/metrics/" + metric).statusCode()).as(metric).isEqualTo(200);
         }
         for (String path : new String[]{"/actuator/env", "/actuator/heapdump", "/actuator/beans", "/actuator/loggers",

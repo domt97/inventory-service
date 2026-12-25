@@ -169,6 +169,37 @@ class KafkaErrorHandlingConfigTest {
     }
 
     @Test
+    @DisplayName("a rollback or commit on a connection the pool has closed (no SQLState) is a connection failure; a passed deadline or a refused commit is not")
+    void endedOnClosedConnection() {
+        assertThat(KafkaErrorHandlingConfig.isConnectionFailure(wrapped(new org.springframework.orm.jpa.JpaSystemException(
+                new org.hibernate.TransactionException("Unable to rollback against JDBC Connection",
+                        new java.sql.SQLException("Connection is closed")))))).isTrue();
+        for (org.hibernate.TransactionException other : new org.hibernate.TransactionException[]{
+                new org.hibernate.TransactionException("transaction timeout expired"),
+                new org.hibernate.TransactionException("Unable to commit against JDBC Connection",
+                        new java.sql.SQLException("could not serialize access", "40001"))}) {
+            assertThat(KafkaErrorHandlingConfig.isConnectionFailure(
+                    wrapped(new org.springframework.orm.jpa.JpaSystemException(other)))).as(other.getMessage()).isFalse();
+        }
+    }
+
+    @Test
+    @DisplayName("SQLState class 08 is a connection failure without any Spring exception; with 57014 in the chain it is not")
+    void brokenConnectionByState() {
+        for (String state : new String[]{"08006", "08003", "08001"}) {
+            assertThat(KafkaErrorHandlingConfig.isConnectionFailure(wrapped(new jakarta.persistence.PersistenceException(
+                    new java.sql.SQLException("An I/O error occurred", state))))).as(state).isTrue();
+        }
+        java.sql.SQLException broken = new java.sql.SQLException("closed", "08003");
+        broken.initCause(new java.sql.SQLException("cancel", "57014"));
+        assertThat(KafkaErrorHandlingConfig.isConnectionFailure(wrapped(new RuntimeException(broken)))).isFalse();
+        for (String state : new String[]{"23505", "40001", "00800", null}) {
+            assertThat(KafkaErrorHandlingConfig.isConnectionFailure(wrapped(
+                    new RuntimeException(new java.sql.SQLException("other", state))))).as(String.valueOf(state)).isFalse();
+        }
+    }
+
+    @Test
     @DisplayName("dead-letter topics of the stock commands: 1 partition, replicas from the property")
     void stockCommandDeadLetterTopics() {
         KafkaErrorHandlingConfig config = new KafkaErrorHandlingConfig();

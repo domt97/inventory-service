@@ -5,6 +5,8 @@ import com.dotran.oms.core.domain.id.MerchantId;
 import com.dotran.oms.core.domain.id.ProductId;
 import com.dotran.oms.core.domain.id.SKU;
 import com.dotran.oms.core.domain.id.StoreId;
+import com.dotran.oms.inventory.application.dto.availability.AvailabilityRow;
+import com.dotran.oms.inventory.application.dto.availability.StockKey;
 import com.dotran.oms.inventory.domain.enums.InventoryStatus;
 import com.dotran.oms.inventory.domain.model.Inventory;
 
@@ -53,6 +55,12 @@ public interface InventoryRepository {
 
     /** Status and available quantity read with native SQL (not the persistence context); empty input → empty. */
     List<StockState> getStockStates(Collection<InventoryId> inventoryIds);
+
+    /**
+     * The rows of exactly these keys (merchant, store and code), for the cart's read: the last committed numbers, without a row
+     * lock, cut to 0..99 in the database. Empty input → empty result, no query.
+     */
+    List<AvailabilityRow> findAvailability(List<StockKey> keys);
 
     int confirm(InventoryId inventoryId, Long quantity);
 
