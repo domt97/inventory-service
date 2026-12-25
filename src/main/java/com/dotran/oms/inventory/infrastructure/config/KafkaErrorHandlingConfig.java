@@ -56,6 +56,8 @@ public class KafkaErrorHandlingConfig {
     static final int MAX_RETRIES = 6;
     static final long CONNECTION_FAILURE_MAX_INTERVAL_MS = 60_000L;
     private static final String QUERY_CANCELED = "57014";
+    /** Class 08 of the SQL standard: the connection failed. */
+    private static final String CONNECTION_EXCEPTION_CLASS = "08";
 
     @Bean
     public DefaultErrorHandler kafkaErrorHandler(KafkaOperations<?, ?> kafkaTemplate, MdcPropagation mdcPropagation,
@@ -124,6 +126,12 @@ public class KafkaErrorHandlingConfig {
      * (SQLState 57014: statement_timeout or a JDBC query timeout) is never one, although Spring JDBC translates the
      * whole SQLState class 57 to DataAccessResourceFailureException (seen on the outbox INSERT, which is plain JDBC):
      * a timeout gets the bounded retries.
+     * <p>A connection that broke during a statement (SQLState class 08, also from the pool's {@code socketTimeout}) is one
+     * by its state: Spring translates it for repositories and {@code JdbcTemplate}, not for a call on the
+     * {@code EntityManager} itself ({@code TransactionTimeoutRepository.applyLocal}, the first statement of every stock
+     * command) nor at the commit. A repeated commit is safe: every listener is idempotent.
+     * <p>After such a failure the pool has already closed the connection, so the rollback fails too, and its exception
+     * replaces the first one: see {@link #endedOnClosedConnection}.
      */
     static boolean isConnectionFailure(Throwable exception) {
         boolean connectionFailure = false;
@@ -133,11 +141,25 @@ public class KafkaErrorHandlingConfig {
             }
             if (cause instanceof DataAccessResourceFailureException
                     || cause instanceof TransientDataAccessResourceException
-                    || cause instanceof CannotCreateTransactionException) {
+                    || cause instanceof CannotCreateTransactionException
+                    || cause instanceof SQLException broken && broken.getSQLState() != null
+                            && broken.getSQLState().startsWith(CONNECTION_EXCEPTION_CLASS)
+                    || endedOnClosedConnection(cause)) {
                 connectionFailure = true;
             }
         }
         return connectionFailure;
+    }
+
+    /**
+     * Hibernate could not commit or roll back because the pool had closed the connection: Hikari's "Connection is closed" has
+     * no SQLState, while every answer of the server has one. A passed deadline is the same Hibernate exception without a cause.
+     * The first failure is then only in Spring's log line "Application exception overridden by rollback exception": look there
+     * when a record keeps being retried (the pool also closes a connection by itself after some errors).
+     */
+    private static boolean endedOnClosedConnection(Throwable exception) {
+        return exception instanceof org.hibernate.TransactionException
+                && exception.getCause() instanceof SQLException sql && sql.getSQLState() == null;
     }
 
     static ExponentialBackOff connectionFailureBackOff() {

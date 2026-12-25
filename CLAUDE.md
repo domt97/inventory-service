@@ -34,10 +34,10 @@ heartbeat table `debezium_heartbeat`).
 | | `application/service` | `@UseCase` implementations (flat package), `@Transactional` here; `service/access/StockAccessGuard` |
 | | `application/command`, `dto`, `repository`, `jobs` | `XxxCmd`, `XxxDto`, outbound ports |
 | | `application/event` | `StockReply` (reply payloads, plain values only), `OutboxMessage`, `StockReplyFactory` |
-| | `application/metrics` | `MemberProjectionMetrics`, `StockAccessMetrics` (outbound ports; Micrometer adapters in `infrastructure/metrics`) |
-| | `application/config` | `@ConfigurationProperties` used by use cases (`ReservationExpiryProperties`, `ReservationProperties`) |
-| Infrastructure | `infrastructure/rest/{api,internal,dto,mapper,exception}` | `StoreInventoryController` under `/v1/inventory/merchants/{merchantId}/stores/{storeId}`; `InventoryController` (the storefront read) under `/v1/inventory/inventories`; internal controller under `/internal/v1/inventory/inventories` (`@Hidden`); `InventoryExceptionHandler` |
-| | `infrastructure/security` | `SecurityConfig` (oms-core `OmsSecurity`), `ManagementPortRequestMatcher`, `MicrometerSecurityDenialListener` |
+| | `application/metrics` | `MemberProjectionMetrics`, `StockAccessMetrics`, `AvailabilityMetrics` (outbound ports; Micrometer adapters in `infrastructure/metrics`) |
+| | `application/config` | `@ConfigurationProperties` used by use cases (`ReservationExpiryProperties`, `ReservationProperties`, `AvailabilityProperties`) |
+| Infrastructure | `infrastructure/rest/{api,internal,dto,mapper,exception}` | `StoreInventoryController` under `/v1/inventory/merchants/{merchantId}/stores/{storeId}`; `InventoryController` (the storefront read) under `/v1/inventory/inventories`; internal controllers under `/internal/v1/inventory/{inventories,availability}` (`@Hidden`); `InventoryExceptionHandler` |
+| | `infrastructure/security` | `SecurityConfig` (oms-core `OmsSecurity`), `InternalAccess`, `InternalClientRule` (both copied from stores-service: change them together), `ManagementPortRequestMatcher`, `MicrometerSecurityDenialListener` |
 | | `infrastructure/persistence/{entity,jpa}` | Adapters, entities, `SpringDataXxxRepository` (native SQL for stock updates) |
 | | `infrastructure/message` (+ `dto`) | Kafka/SQS consumers = anti-corruption layer; external event and command DTOs live here, never in `domain`; `StockCommandMapping` (shared mapping of the stock commands) |
 
@@ -45,8 +45,9 @@ heartbeat table `debezium_heartbeat`).
 
 - **Spring Security** through oms-core (`SecurityConfig`, `oms.security` in `application.yaml`): `/v1` **ENFORCE** (401 without a
   valid token) except one anonymous path, the storefront's `GET /v1/inventory/inventories/products/*` (the same one oms-gateway
-  opens: change both together); `/internal`: `internal-mode: ENFORCE`, a service token (audience `oms-internal`) whose `azp` is in `app.security.internal-clients` (only
-  `ops`, support; `InternalClientRule`), else 401, or 403 for another client; every other path denied (Swagger only with
+  opens: change both together); `/internal`: `internal-mode: ENFORCE`, a service token (audience `oms-internal`) whose `azp` is named **for that path** in
+  `app.security.internal-access` (`InternalAccess`: the create → `ops`, support; `availability` → `cart-service`), else 401, or 403 for
+  another client and for a path without an entry; a new endpoint or caller is added there first; every other path denied (Swagger only with
   `oms.security.public-docs`, localdev; actuator only on the management port). The issuer and key URLs have no default outside
   `localdev`: without them the service does not start. `@CurrentUser UserId` in controllers.
 
@@ -81,10 +82,27 @@ heartbeat table `debezium_heartbeat`).
     the persistence context, so a plain find returns the first read.
   - `created_at` is taken before the wait for the inventory row, so two adjustments at the same moment can be listed in another
     order than they were applied.
-- **Error codes** (API: renaming one is BREAKING): 409 `IDEMPOTENCY_KEY_REUSED`, 409 `INSUFFICIENT_STOCK`, 503 `STOCK_BUSY` +
-  `Retry-After: 1` (`TransientDbFailures`, by SQL state: a lock wait, a cancelled statement, a deadlock or a passed deadline; for an adjust 3 s, 5 s
+- **`internal-access` is checked only with ENFORCE**, in the code that builds the chain: a mistake, or the former
+  `app.security.internal-clients`, stops a normal start and names the entry, never one with the switch `OMS_SECURITY_INTERNALMODE=OPEN`.
+- **Error codes** (API: renaming one is BREAKING): 409 `IDEMPOTENCY_KEY_REUSED`, 409 `INSUFFICIENT_STOCK`, 503 `AVAILABILITY_BUSY` +
+  `Retry-After: 1` (no permit for another cart read), 503 `STOCK_BUSY` +
+  `Retry-After: 1` (`TransientDbFailures`, by SQL state: a lock wait, a cancelled statement, a deadlock, a passed deadline, or a connection that died under the transaction; for an adjust 3 s, 5 s
   and 10 s). `STOCK_BUSY` can come from **any** endpoint, and it does not promise that nothing was written: a commit that failed
   is unknown.
+
+## The cart's read (`availability`, internal, ADR 0011)
+
+`POST /internal/v1/inventory/availability` (`GetAvailabilityService`), for cart-service only: 1..10 stores, each once, each with at
+least one code, 1..100 codes in all (400 otherwise). Per code `found`, `productId`, `orderable` (ACTIVE, BR-INV-08) and `available`.
+
+- **Indicative** (BR-CRT-03): nothing is held, the reserve decides. An expired hold counts as reserved until the sweep releases it.
+- `available` is cut to 0..99 **in the SQL**: the exact number never leaves the database (BR-CAT-04). Do not add it to the row or a log.
+- One query (`InventoryPersistenceAdapter.AVAILABILITY`) on exact (merchant, store, code) keys: another merchant's store looks like
+  no row. Codes are bound with `createArrayOf`, never a joined `"{…}"` literal: a code may hold a comma or a quote. A null, blank,
+  > 100-character or NUL-containing code is `found = false` and never queried.
+- **Never make this use case `@Transactional`**: it takes one of 4 permits (`app.availability`) before it opens its transaction, so a
+  flood of cart pages holds at most 4 connections. No permit within 200 ms → 503 `AVAILABILITY_BUSY`. A slow query is cut off within
+  about 2 s (503 `STOCK_BUSY`). It takes no row lock: it neither waits for a stock command nor makes one wait.
 
 ## Stock invariants — read before touching stock
 
@@ -150,11 +168,12 @@ heartbeat table `debezium_heartbeat`).
   epoch **seconds**, a 24-character base64 string is read as a UUID, `quantity` `"5"` is 5.
 - **Command listener sizing**: `max.poll.records=5` on the three `@KafkaListener`s and
   `app.kafka.stock-commands.concurrency` (default 1). Worst case per poll: 5 × (20 s Hikari connection wait + 10 s
-  transaction timeout + 1 s) + one 60 s backoff = 215 s < `max.poll.interval.ms` (300 s, Kafka default), so a slow
+  transaction timeout + 15 s `socketTimeout` + 1 s) + one 60 s backoff = 290 s < `max.poll.interval.ms` (300 s, Kafka default), so a slow
   database does not cause a rebalance (an argument from the settings; a DLT publish to an unreachable broker is outside
   it: that record is retried, not lost). Raising the concurrency needs a larger pool: keep `3 × concurrency + 4` (2
-  catalog listeners, the members listener, the expiry) below the Hikari pool (10), which also serves REST and the health
-  check: 1 is the most a pool of 10 allows. With concurrency 1 a command that is being retried delays the other
+  catalog listeners, the members listener, the expiry) `+ 4` (the cart reads' permits) `+ 3` (other REST, the health check) at most
+  the Hikari pool (14): 1 is the most a pool of 14 allows. `ConnectionBudgetCheck` logs a WARN at startup when the real values,
+  environment variables included, do not fit. Every connection counts against Postgres' `max_connections` (100 by default, for all services). With concurrency 1 a command that is being retried delays the other
   partitions of its topic on that instance. Re-check the sum when a timeout, the pool wait or the backoff changes.
 - Expiry runs per inventory in its own transaction (`ExpireByInventoryTransaction`, `REQUIRES_NEW`) so one failure does not roll back others;
   `ExpireStockReservationService` catches any `RuntimeException` per inventory, logs `Reservation expiry failed for inventory {}` and continues
@@ -192,8 +211,15 @@ heartbeat table `debezium_heartbeat`).
   that lost to the expiry: the retry answers from the new state; never make it not-retryable).
   **A cancelled statement (57014) is never a connection failure**: Spring JDBC translates SQLState class 57 to
   `DataAccessResourceFailureException` (seen on the outbox INSERT, which is plain JDBC, not Hibernate), so
-  `isConnectionFailure` excludes 57014 by the cause chain (`StockCommandErrorClassificationIT`). When you add an
-  exception to the not-retryable list or widen the connection-failure check, keep the timeout cases of
+  `isConnectionFailure` excludes 57014 by the cause chain (`StockCommandErrorClassificationIT`).
+  **A connection that dies under a statement** (the pool's `socketTimeout`, 15 s, ends it) is a connection failure by its SQLState
+  class 08, because Spring does not translate a call on the `EntityManager` itself (`applyLocal`). The rollback on the dead connection
+  then fails as well, and its exception **replaces** the first one: a Hibernate `TransactionException` over Hikari's "Connection is
+  closed", which has no SQLState (`endedOnClosedConnection`). Both also cover a failed commit, which is then repeated: safe, every
+  listener is idempotent (`BrokenConnectionIT` freezes the database). What failed first is then only in Spring's log line "Application
+  exception overridden by rollback exception". A statement cut this way while it waited for a lock can keep its
+  server connection until that lock is released. When you add an
+  exception to the not-retryable list or change the connection-failure check, keep the timeout cases of
   `KafkaErrorHandlingConfigTest` and that IT green.
 - Products whose rows span several merchants or stores fail the ownership check on every event (DLT): check with
   `SELECT store_product_id FROM inventories GROUP BY 1 HAVING count(DISTINCT merchant_id) > 1 OR count(DISTINCT store_id) > 1`.
@@ -223,7 +249,7 @@ The access checks read it (*Who may do what*), through one query: `MemberAccessP
   data must not be able to fail with row values.
 - `MERCHANT_MEMBERS_ENABLED=false` freezes the copy (a WARN at startup says so). **Never turn it off in a running environment**:
   removed members keep their access and new ones get none.
-- Poll sizing: 5 × (20 s pool wait + 5 s transaction) + 60 s backoff = 185 s < 300 s.
+- Poll sizing: 5 × (20 s pool wait + 5 s transaction + 15 s `socketTimeout`) + 60 s backoff = 260 s < 300 s.
 
 ## Health, metrics and alerts
 
@@ -237,7 +263,8 @@ answers DOWN after up to 20 s (the pool's connection wait): give a probe a longe
 | `inventory.access.projection.failed{kind}` | every failed attempt; `CONNECTION`, `TRANSIENT` or `OTHER` | rising for 5 min: member updates are waiting, a removed member keeps access |
 | `inventory.access.projection.dead_lettered` | records sent to `MerchantMemberChanged.DLT` | any: that member's row is out of date until it is published again |
 | `inventory.access.denied{reason}` | the access checks: `NOT_FOUND` (not a member, or store not held), `FORBIDDEN` (STAFF adjusting) | a sudden rise |
-| `inventory.security.denied{reason}` | the security chains: no token, invalid token, a service not named for `/internal`, signing keys unavailable | any `KEYS_UNAVAILABLE`; a rise of the others |
+| `inventory.security.denied{reason}` | the security chains: no token, invalid token, a service not named for the `/internal` path or a path without an entry, signing keys unavailable | any `KEYS_UNAVAILABLE`; a rise of the others |
+| `inventory.availability.refused` | 503 `AVAILABILITY_BUSY`: no permit for another cart read | rising: carts show unknown stock; the database is slow, or 4 reads at once are too few |
 | `security.jwks.fetch.failures` | gauge: failed fetches of the signing keys in a row | > 0 for 5 min |
 
 `inventory.access.denied` does not count an OWNER naming another merchant's store: the guard passes and the query finds nothing.
@@ -284,7 +311,8 @@ Also alert on the lag of group `inventory-merchant-member-changed` (> 60 s).
 
 - **Unit tests** (`src/test`): JUnit 5 + Mockito, no DB, most without a Spring context. `EndpointAccessMatrixTest` is a `@WebMvcTest`
   slice with the real `SecurityConfig` and mocked use cases (`jwt()` bypasses the decoder: issuer, audience and expiry are oms-core's
-  tests); `SecurityConfigPropertiesTest` pins the committed `oms.security`. Run: `./gradlew test`.
+  tests); `SecurityConfigPropertiesTest` pins the committed `oms.security` and client lists, `SecurityConfigStartupTest` which lists stop a
+  start, `InternalAccessSliceTest` who may call which `/internal` path, `ConnectionBudgetCheckTest` the pool against what uses it. Run: `./gradlew test`.
 - **No test may start `InventoryApplication`**: its Kafka and SQS listeners default to localhost and fixed group names, so the test
   would take the local stack's records and commit their offsets.
 - **Integration tests** (`src/integrationTest`, Gradle suite `integrationTest`, Docker needed): Testcontainers
@@ -292,6 +320,8 @@ Also alert on the lag of group `inventory-merchant-member-changed` (> 60 s).
   (`support/PostgresIT`; no Kafka/SQS). They cover the native SQL, constraints, JSONB, `FOR UPDATE`, lock timeouts and
   races, transaction timeouts, and the outbox as Debezium would see it in the WAL (a `test_decoding` slot, `support/WalSlot`; the container runs with `wal_level=logical`) (`StockSqlIT`, `StockCommandsIT`, `StockConcurrencyIT`, `StockCommandTransactionIT`, `OutboxSqlIT`, `StockRepliesIT`, `OutboxFailureIT`), the command consumers on the real use cases (`StockCommandConsumersIT`: JSON record in, rows and the reply in the WAL out), the real timeout exceptions against the Kafka error handler (`StockCommandErrorClassificationIT`), the membership projection (`MemberProjectionSqlIT`, `MerchantMemberChangedConsumerIT`), who may read and adjust stock (`StockAccessIT`: each role on each use case, paging, query plans, a held member row), an adjust once per key (`StockAdjustIdempotencyIT`: repeats, refusals, forced overlaps, a held key or row) and the two ports (`ManagementPortIT`: a small web context on random ports, no database). Not covered by any automated test (no broker): that the listener container applies the `@KafkaListener` settings and the error handler bean, the deserializers, DLT publishing and topic creation — check by hand with `kafka-console-producer` after a change there, on a **separate** Kafka, Postgres and LocalStack: the consumer groups are literals, so a second instance on the shared local stack would take records from the running service and commit its offsets. Override the bootstrap servers, `SPRING_DATASOURCE_URL` **and** `SPRING_FLYWAY_URL`, `AWS_ENDPOINT` **and** `SPRING_CLOUD_AWS_ENDPOINT`, and both ports. Run: `./gradlew integrationTest`; CI job `Integration tests`
   (not a required check yet). Any change to native SQL or locking needs an IT here.
+  `AvailabilityIT`: exact rows, the cut number, one statement (`pg_stat_statements`), the plan, no waiting in either direction, the
+  deadline, 20 reads at once. `BrokenConnectionIT`: a database that stops answering (`PostgresIT.whileFrozen`).
 
 ## Git workflow
 
@@ -319,7 +349,7 @@ Profile `core` is always included (`spring.profiles.include` in `application.yam
 - The command topics' producer is order-service (`PlaceCheckout` still off until its go-live gates): no end-to-end test runs both services yet; the consumers are tested with unit and integration tests and with messages sent by hand. order-service deduplicates the replies by its order state, not by `causationId` (ADR 0006 obligation 4, amended 2026-11-22), so a re-published reply needs nothing special here. Locally Kafka has no ACLs; in production only order-service may write the command topics (ADR 0006).
 - The internal `POST /internal/v1/inventory/inventories` (`CreateInventoryService`, kept for support, no caller today; needs an `ops` service token: `development` `docs/local-data.md`, *a service token*) bypasses the catalog version gate and creates **INACTIVE** rows (not orderable, BR-INV-08). Such a row becomes orderable only through a later `ProductUpdated` of that product, and only if the request's `productId` owns the SKU in the catalog (otherwise the sync skips it as claimed by another product and it stays INACTIVE); `ProductCreated` (also from a DLT replay) never changes an existing row, so support makes it sellable by changing the product in stores-service. A row in another merchant or store makes every later event of that product go to the DLT. It inserts in request order (not sorted by SKU), so it can deadlock with the sync; Postgres aborts one side and the sync is retried. Stock can still be adjusted on an INACTIVE row (BR-INV-10).
 - **`OMS_SECURITY_INTERNALMODE=OPEN` is an emergency switch with limits**: calls to `/internal` without a token pass again (a
-  WARN at startup), but a token that is sent is still checked. It helps with a wrong client list; not with a wrong issuer
+  WARN at startup), but a token that is sent is still checked. It helps with a wrong client list (even one that would stop a normal start); not with a wrong issuer
   or audience, nor with keys that cannot be loaded.
 - Replies are published only while the connector's slot exists: rows written before the slot was created, or while it was lost, are never published (the outbox is always empty, nothing to re-read).
 - Order headers (`stock_reservation_orders`) are never cleaned up (one row per order).

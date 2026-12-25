@@ -7,6 +7,8 @@ import com.dotran.oms.core.domain.id.ProductId;
 import com.dotran.oms.core.domain.id.SKU;
 import com.dotran.oms.core.domain.id.StoreId;
 import com.dotran.oms.core.exception.NotFoundException;
+import com.dotran.oms.inventory.application.dto.availability.AvailabilityRow;
+import com.dotran.oms.inventory.application.dto.availability.StockKey;
 import com.dotran.oms.inventory.application.repository.InventoryRepository;
 import com.dotran.oms.inventory.application.repository.StockState;
 import com.dotran.oms.inventory.domain.enums.InventoryStatus;
@@ -17,9 +19,11 @@ import com.dotran.oms.inventory.infrastructure.persistence.entity.InventoryEntit
 import com.dotran.oms.inventory.infrastructure.persistence.jpa.SpringDataInventoryRepository;
 import jakarta.persistence.EntityManager;
 import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.sql.PreparedStatement;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
@@ -36,9 +40,21 @@ import static java.util.stream.Collectors.toList;
 @RequiredArgsConstructor
 public class InventoryPersistenceAdapter implements InventoryRepository {
 
+    /**
+     * Public for the query-plan test. Index: uk_inventory_store_sku. The number is cut here, so an exact stock figure never
+     * leaves the database for a cart (BR-CAT-04).
+     */
+    public static final String AVAILABILITY = """
+            SELECT i.store_id, i.sku, i.store_product_id, i.status,
+                   LEAST(GREATEST(i.quantity - i.reserved_quantity, 0), %d) AS available
+            FROM unnest(CAST(? AS uuid[]), CAST(? AS uuid[]), CAST(? AS text[])) AS r(merchant_id, store_id, sku)
+            JOIN inventories i ON i.store_id = r.store_id AND i.sku = r.sku AND i.merchant_id = r.merchant_id
+            """.formatted(AvailabilityRow.MAX_AVAILABLE);
+
     private final SpringDataInventoryRepository springDataInventoryRepository;
     private final InventoryPersistenceMapper mapper;
     private final EntityManager entityManager;
+    private final JdbcTemplate jdbc;
 
 
     @Override
@@ -201,6 +217,26 @@ public class InventoryPersistenceAdapter implements InventoryRepository {
                 .map(v -> new StockState(InventoryId.of(v.getId()), InventoryStatus.valueOf(v.getStatus()),
                         v.getAvailable()))
                 .toList();
+    }
+
+    /** Plain JDBC: no entity is loaded, and Hibernate's show_sql would print the query of every cart page. */
+    @Override
+    public List<AvailabilityRow> findAvailability(List<StockKey> keys) {
+        if (keys.isEmpty()) {
+            return List.of();
+        }
+        return jdbc.query(connection -> {
+            PreparedStatement statement = connection.prepareStatement(AVAILABILITY);
+            // Arrays made by the driver, never a joined "{…}" literal: a code may hold a comma, a quote, a brace or be NULL.
+            statement.setArray(1, connection.createArrayOf("uuid",
+                    keys.stream().map(k -> k.merchantId().getValue()).toArray()));
+            statement.setArray(2, connection.createArrayOf("uuid",
+                    keys.stream().map(k -> k.storeId().getValue()).toArray()));
+            statement.setArray(3, connection.createArrayOf("text", keys.stream().map(k -> k.sku().getValue()).toArray()));
+            return statement;
+        }, (rs, i) -> new AvailabilityRow(rs.getObject("store_id", UUID.class), rs.getString("sku"),
+                rs.getObject("store_product_id", UUID.class), InventoryStatus.valueOf(rs.getString("status")),
+                rs.getInt("available")));
     }
 
     @Override

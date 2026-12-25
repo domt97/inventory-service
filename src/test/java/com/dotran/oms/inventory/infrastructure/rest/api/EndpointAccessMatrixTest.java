@@ -15,6 +15,7 @@ import com.dotran.oms.inventory.application.dto.StockMovementDto;
 import com.dotran.oms.inventory.application.dto.StockMovementPage;
 import com.dotran.oms.inventory.application.usecase.inventory.AdjustStockUseCase;
 import com.dotran.oms.inventory.application.usecase.inventory.CreateInventoryUseCase;
+import com.dotran.oms.inventory.application.usecase.inventory.GetAvailabilityUseCase;
 import com.dotran.oms.inventory.application.usecase.inventory.LoadInventoryUseCase;
 import com.dotran.oms.inventory.application.usecase.movement.GetStockMovementsUseCase;
 import com.dotran.oms.inventory.common.mapper.InternalIdMapperImpl;
@@ -22,8 +23,10 @@ import com.dotran.oms.inventory.domain.exception.IdempotencyKeyReusedException;
 import com.dotran.oms.inventory.domain.exception.InsufficientStockException;
 import com.dotran.oms.inventory.domain.exception.InventoryNotFoundException;
 import com.dotran.oms.inventory.infrastructure.rest.exception.InventoryExceptionHandler;
+import com.dotran.oms.inventory.infrastructure.rest.mapper.AvailabilityRestMapper;
 import com.dotran.oms.inventory.infrastructure.rest.mapper.InventoryRestMapperImpl;
 import com.dotran.oms.inventory.infrastructure.rest.mapper.StockMovementRestMapperImpl;
+import com.dotran.oms.inventory.infrastructure.security.InternalAccess;
 import com.dotran.oms.inventory.infrastructure.security.SecurityConfig;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -87,7 +90,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "oms.security.issuer-uri=http://idp.test/realms/oms",
         "oms.security.jwk-set-uri=http://idp.test/realms/oms/certs"
 }, includeFilters = @ComponentScan.Filter(type = FilterType.REGEX, pattern = "com\\.dotran\\.oms\\.inventory\\.infrastructure\\.rest\\..*Controller"))
-@Import({SecurityConfig.class, InventoryExceptionHandler.class, GlobalExceptionHandler.class, InventoryRestMapperImpl.class,
+@Import({SecurityConfig.class, InventoryExceptionHandler.class, GlobalExceptionHandler.class, InventoryRestMapperImpl.class, AvailabilityRestMapper.class,
         StockMovementRestMapperImpl.class, InternalIdMapperImpl.class, MdcProperties.class, RequestLoggingProperties.class})
 @ExtendWith(OutputCaptureExtension.class)
 @DisplayName("Endpoint access matrix")
@@ -98,7 +101,7 @@ class EndpointAccessMatrixTest {
         MEMBER,
         /** The storefront's read, no token (BR-USR-05). */
         ANONYMOUS,
-        /** The services in app.security.internal-clients: support's ops client only. */
+        /** The services in app.security.internal-access, per path (InternalAccessSliceTest). */
         INTERNAL
     }
 
@@ -109,7 +112,8 @@ class EndpointAccessMatrixTest {
             "GET " + STORE + "/inventories/{inventoryId}/stock-movements", Access.MEMBER,
             "POST " + STORE + "/inventories/{inventoryId}/stock-adjustments", Access.MEMBER,
             "GET /v1/inventory/inventories/products/{productId}", Access.ANONYMOUS,
-            "POST /internal/v1/inventory/inventories", Access.INTERNAL));
+            "POST /internal/v1/inventory/inventories", Access.INTERNAL,
+            "POST /internal/v1/inventory/availability", Access.INTERNAL));
 
     private static final UserId ACTOR = UserId.of("kc-lan");
 
@@ -129,6 +133,7 @@ class EndpointAccessMatrixTest {
     @MockBean private LoadInventoryUseCase load;
     @MockBean private GetStockMovementsUseCase movements;
     @MockBean private CreateInventoryUseCase create;
+    @MockBean private GetAvailabilityUseCase availability;
 
     private static RequestPostProcessor lan() {
         return jwt().jwt(token -> token.subject(ACTOR.getValue()).audience(List.of("oms-api")));
@@ -174,6 +179,13 @@ class EndpointAccessMatrixTest {
     }
 
     @Test
+    @DisplayName("every /internal handler has a client list, and every list a handler")
+    void internalHandlersHaveClients(@Autowired InternalAccess access) {
+        assertThat(access.getInternalAccess()).extracting(InternalAccess.Entry::getPath).containsExactlyInAnyOrderElementsOf(
+                EXPECTED.entrySet().stream().filter(e -> e.getValue() == Access.INTERNAL).map(Map.Entry::getKey).toList());
+    }
+
+    @Test
     @DisplayName("without a token: MEMBER and INTERNAL 401 and no use case called; ANONYMOUS passes the chain")
     void withoutToken() throws Exception {
         for (Map.Entry<String, Access> e : EXPECTED.entrySet()) {
@@ -186,7 +198,7 @@ class EndpointAccessMatrixTest {
                 assertThat(status).as(e.getKey()).isNotIn(401, 403);
             }
         }
-        verifyNoInteractions(adjust, movements, create);
+        verifyNoInteractions(adjust, movements, create, availability);
         verify(load).loadByProductId(any()); // the anonymous read, and nothing else
         org.mockito.Mockito.verifyNoMoreInteractions(load);
     }
