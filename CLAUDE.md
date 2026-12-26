@@ -338,6 +338,8 @@ Infra from the `development` repo (Postgres, Kafka, LocalStack with SQS queue + 
 `./gradlew bootRun --args='--spring.profiles.active=localdev'` → Swagger at `http://localhost:8058/swagger-ui.html`,
 health at `http://localhost:9058/actuator/health`. The profile points at the local Keycloak (port 8180) and opens the API docs; anywhere
 else `OMS_SECURITY_ISSUER_URI` and `OMS_SECURITY_JWK_SET_URI` are required.
+In Docker: `Dockerfile` copies the jar that `./gradlew bootJar` built; `development`'s `docker/apps.sh up` builds and starts it with the other services
+(its `docs/local-apps.md`). A setting with a `localhost` default needs its container address in that repo's `docker-compose.apps.yml`.
 Profile `core` is always included (`spring.profiles.include` in `application.yaml`): the springdoc and AWS client settings
 (`aws.region`, `endpoint`, `access-key`, `secret-key`) come from oms-core's `application-core.yaml`, so the OpenAPI JSON is at
 `/api-docs`. A profile file wins over `application.yaml`: override those values with an environment variable or in

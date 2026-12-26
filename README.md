@@ -349,6 +349,9 @@ awslocal sqs create-queue --queue-name localdev-reservation-expire-queue
 ```bash
 # localdev: LocalStack and the local Keycloak (port 8180) of the development repo
 ./gradlew bootRun --args='--spring.profiles.active=localdev'
+
+# As a container, next to the infrastructure (development repo, docs/local-apps.md)
+(cd ../development/docker && ./apps.sh up inventory-service)
 ```
 
 Without this profile, set `OMS_SECURITY_ISSUER_URI` and `OMS_SECURITY_JWK_SET_URI`, or the service does not start.
